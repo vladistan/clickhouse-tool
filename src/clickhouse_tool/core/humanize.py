@@ -32,7 +32,27 @@ def format_relative_time(when: datetime, *, now: datetime | None = None) -> str:
     return "0s ago"  # pragma: no cover -- the seconds branch always matches first
 
 
-_NUMBER_SUFFIXES: tuple[tuple[float, str], ...] = ((1_000_000_000, "g"), (1_000_000, "m"), (1_000, "k"))
+def format_duration(seconds: float) -> str:
+    """Render a length of time as its largest unit and the next one, e.g. ``1h 46m``, ``5m``, ``45s``."""
+    left = int(abs(seconds))
+    sign = "-" if seconds <= -1 else ""
+    for index, (unit, size) in enumerate(_UNITS):
+        if left < size and unit != "s":
+            continue
+        text = f"{left // size}{unit}"
+        if index + 1 < len(_UNITS):
+            next_unit, next_size = _UNITS[index + 1]
+            if rest := (left % size) // next_size:
+                text += f" {rest}{next_unit}"
+        return sign + text
+    return "0s"  # pragma: no cover -- the seconds branch always matches first
+
+
+_NUMBER_SUFFIXES: tuple[tuple[float, str], ...] = (
+    (1_000_000_000, "g"),
+    (1_000_000, "m"),
+    (1_000, "k"),
+)
 
 
 def humanize_number(value: float, *, decimals: int = 2) -> str:

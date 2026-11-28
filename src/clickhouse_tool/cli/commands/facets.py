@@ -7,6 +7,14 @@ from datetime import UTC, datetime
 import typer
 
 from clickhouse_tool.cli import wiring
+from clickhouse_tool.cli.header import (
+    HEADER_OPT,
+    RAW_TZ,
+    SINCE_HELP,
+    resolve_window,
+    show_header,
+    table_label,
+)
 from clickhouse_tool.cli.runner import run_statement
 from clickhouse_tool.core.errors import ConfigError
 from clickhouse_tool.core.humanize import format_relative_time
@@ -45,6 +53,7 @@ def _facet(
     unbounded: bool,
     output_format: str | None,
     verbose: bool,
+    header: bool | None,
 ) -> None:
     setup_logging(verbose)
     if stream not in _SUPPORTED_STREAMS:
@@ -65,6 +74,14 @@ def _facet(
     else:
         table = wiring.resolve_logs_table(resolved)
         statement = build_facet(intent, table)
+    show_header(
+        resolved,
+        header,
+        table=table_label(resolved, table),
+        time_column="TimeUnix" if stream == "metrics" else "Timestamp",
+        zone=RAW_TZ if stream == "metrics" else None,
+        window=f"-{filters.time_range}..now",
+    )
     formatter = get_formatter(output_format or resolved.default_format)
     client = wiring.open_client(resolved)
     run_statement(client, statement, formatter, table=table, row_transform=_humanize_last_seen)
@@ -76,14 +93,16 @@ def hosts(
     container: str | None = typer.Option(None, "--container", help="Filter by container name"),
     level: str | None = typer.Option(None, "--level", "-l", help="Minimum severity level"),
     time_range: str | None = typer.Option(
-        None, "-t", "--time-range", help="Time window, e.g. 15m, 2h, 1d [default: 2h]"
+        None, "-t", "--time-range", help="Time window, e.g. 15m, 2h, 1d (default: 2h)"
     ),
+    since: str | None = typer.Option(None, "--since", help=SINCE_HELP),
     search: str | None = typer.Option(None, "--search", "-s", help="Full-text search term"),
     stream: str = typer.Option("metrics", "--stream", help="Data stream to facet over"),
     limit: int = typer.Option(200, "-n", "--limit", help="Maximum number of hosts returned"),
     unbounded: bool = typer.Option(False, "--unbounded", help="Return every host, no cap"),
     output_format: str | None = typer.Option(None, "-f", "--format", help="Output format"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable debug logging"),
+    header: bool | None = HEADER_OPT,
 ) -> None:
     """Count activity grouped by host, metrics stream by default."""
     _facet(
@@ -92,13 +111,14 @@ def hosts(
         namespace=namespace,
         container=container,
         level=level,
-        time_range=time_range,
+        time_range=resolve_window(time_range, since),
         search=search,
         stream=stream,
         limit=limit,
         unbounded=unbounded,
         output_format=output_format,
         verbose=verbose,
+        header=header,
     )
 
 
@@ -108,14 +128,16 @@ def services(
     container: str | None = typer.Option(None, "--container", help="Filter by container name"),
     level: str | None = typer.Option(None, "--level", "-l", help="Minimum severity level"),
     time_range: str | None = typer.Option(
-        None, "-t", "--time-range", help="Time window, e.g. 15m, 2h, 1d [default: 2h]"
+        None, "-t", "--time-range", help="Time window, e.g. 15m, 2h, 1d (default: 2h)"
     ),
+    since: str | None = typer.Option(None, "--since", help=SINCE_HELP),
     search: str | None = typer.Option(None, "--search", "-s", help="Full-text search term"),
     stream: str = typer.Option("metrics", "--stream", help="Data stream to facet over"),
     limit: int = typer.Option(200, "-n", "--limit", help="Maximum number of services returned"),
     unbounded: bool = typer.Option(False, "--unbounded", help="Return every service, no cap"),
     output_format: str | None = typer.Option(None, "-f", "--format", help="Output format"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable debug logging"),
+    header: bool | None = HEADER_OPT,
 ) -> None:
     """Count activity grouped by service, metrics stream by default."""
     _facet(
@@ -124,11 +146,12 @@ def services(
         namespace=namespace,
         container=container,
         level=level,
-        time_range=time_range,
+        time_range=resolve_window(time_range, since),
         search=search,
         stream=stream,
         limit=limit,
         unbounded=unbounded,
         output_format=output_format,
         verbose=verbose,
+        header=header,
     )

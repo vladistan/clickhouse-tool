@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from clickhouse_tool.cli import wiring
 from clickhouse_tool.cli.commands.query import _parse_params, _resolve_sql
 from clickhouse_tool.cli.main import app
 from clickhouse_tool.core.config import ResolvedProfile
@@ -62,8 +63,8 @@ def test_query_verb_wraps_sql_and_params_with_no_table_resolution(
     import clickhouse_tool.cli.commands.query as query_module
 
     captured: dict[str, object] = {}
-    monkeypatch.setattr(query_module.wiring, "load_profile", lambda _p, **_k: ResolvedProfile())
-    monkeypatch.setattr(query_module.wiring, "open_client", lambda _p: object())
+    monkeypatch.setattr(wiring, "load_profile", lambda _p, **_k: ResolvedProfile())
+    monkeypatch.setattr(wiring, "open_client", lambda _p, **_k: object())
 
     def _fake_run_statement(
         _client: object, statement: SqlStatement, _formatter: object, **kwargs: object
@@ -140,11 +141,11 @@ def test_query_sets_session_timezone(
 
     captured: dict[str, object] = {}
     monkeypatch.setattr(
-        query_module.wiring,
+        wiring,
         "load_profile",
         lambda _p, **_k: ResolvedProfile(default_timezone=configured),
     )
-    monkeypatch.setattr(query_module.wiring, "open_client", lambda _p: object())
+    monkeypatch.setattr(wiring, "open_client", lambda _p, **_k: object())
     monkeypatch.setattr(
         query_module,
         "run_statement",

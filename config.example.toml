@@ -10,6 +10,7 @@ default_window = "2h"
 default_timezone = "local" # "local", "UTC", or any IANA zone name
 late_after_s = 124 # flag a row inserted this many seconds after its event time
 future_after_s = 5 # flag a row stamped this many seconds ahead of its insert time
+short_time_tolerance_s = 28800 # follow prints HH:MM:SS for rows up to this many seconds old, even across midnight
 aws_profile = "default" # optional default AWS profile for SSM lookups; AWS_PROFILE in the env wins
 aws_region = "us-east-1" # optional default AWS region for SSM lookups; AWS_REGION in the env wins
 sentry_dsn = "https://2931aea481d7dee6cfec6081784dd77c@o4508594232426496.ingest.us.sentry.io/4512104538832896" # optional; this is the built-in default, "" disables  # pragma: allowlist secret  # gitleaks:allow
@@ -28,8 +29,13 @@ transport = "native" # "native" | "http", both implemented
 database = "otel"
 secure = false
 logs_table = "otel_logs"
+flow_table = "flowlogs.flow_log" # table read by `flows`: "database.table", or a bare name in `database`
 connect_timeout = 10
 query_timeout = 60
+store_label = "ClickStack" # optional; shown after the profile name in the header
+# `flows --replay` / `--follow` defaults; a command-line flag wins, then these, then 4h and 10 s.
+flow_delay = "25m" # how far behind real time --replay plays; a duration like -t. A source that stamps flows ~19 min late needs about 25m; a store that loads in batches needs more, such as "4h"
+flow_interval = 3 # seconds between polls for --follow and --replay; a number > 0
 
 [profiles.pilot.password]
 ssm = "/example/clickhouse/password"

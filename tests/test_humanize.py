@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from clickhouse_tool.core.humanize import format_relative_time, humanize_number
+from clickhouse_tool.core.humanize import format_duration, format_relative_time, humanize_number
 
 pytestmark = pytest.mark.unit
 
@@ -51,10 +51,31 @@ def test_naive_datetime_is_treated_as_utc() -> None:
         (-0.001, "0"),
     ],
 )
-def test_humanize_number_suffixes_only_once_scaled_value_hits_ten(value: float, expected: str) -> None:
+def test_humanize_number_suffixes_only_once_scaled_value_hits_ten(
+    value: float, expected: str
+) -> None:
     assert humanize_number(value) == expected
 
 
 def test_humanize_number_honours_a_decimals_override() -> None:
     assert humanize_number(12345, decimals=0) == "12k"
     assert humanize_number(0.123456, decimals=4) == "0.1235"
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    [
+        (0, "0s"),
+        (45, "45s"),
+        (300, "5m"),
+        (170, "2m 50s"),
+        (3605, "1h"),
+        (6360, "1h 46m"),
+        (86400, "1d"),
+        (97200, "1d 3h"),
+        (-2, "-2s"),
+        (20.6, "20s"),
+    ],
+)
+def test_format_duration_shows_the_largest_unit_and_the_next(seconds: float, expected: str) -> None:
+    assert format_duration(seconds) == expected

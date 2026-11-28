@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any, ClassVar
 from unittest.mock import patch
 
 import pytest
-from botocore.exceptions import ClientError, NoCredentialsError, NoRegionError, ProfileNotFound
+from botocore.exceptions import (  # type: ignore[import-untyped]  # botocore ships no stubs
+    ClientError,
+    NoCredentialsError,
+    NoRegionError,
+    ProfileNotFound,
+)
 
 from clickhouse_tool.core.config import (
     AWS_DEFAULT_CHAIN,
@@ -233,3 +239,34 @@ def test_session_failure_is_reported_like_a_lookup_failure() -> None:
 
     with patch("boto3.Session", _raise), pytest.raises(ConfigError, match="AWS profile ghost"):
         materialise_secrets(resolved)
+
+
+def test_stack_style_profile_resolves_its_password_with_no_aws_env(tmp_path: Any) -> None:
+    config_file = tmp_path / "config.toml"
+    config_file.write_text(
+        "[profiles.stack]\n"
+        'host = "ch.example"\n'
+        'password = { aws_profile = "apps", aws_region = "eu-central-1", ssm = "/a/pw" }\n'
+    )
+    config = load_layers(project_path=tmp_path / "none.toml", user_path=config_file)
+    resolved = resolve_profile(config, "stack")
+    seen: dict[str, object] = {}
+
+    class _Ssm:
+        def get_parameter(self, Name: str, WithDecryption: bool) -> dict[str, Any]:  # noqa: N803
+            return {"Parameter": {"Value": "s3cret"}}
+
+    class _Session:
+        def __init__(self, profile_name: str | None = None) -> None:
+            seen["profile"] = profile_name
+
+        def client(self, service: str, region_name: str | None = None) -> _Ssm:
+            seen["region"] = region_name
+            return _Ssm()
+
+    with patch("boto3.Session", _Session):
+        result = materialise_secrets(resolved)
+
+    assert result.password.get_secret_value() == "s3cret"  # type: ignore[union-attr]
+    assert seen == {"profile": "apps", "region": "eu-central-1"}
+    assert not any(name in os.environ for name in _AWS_ENV)

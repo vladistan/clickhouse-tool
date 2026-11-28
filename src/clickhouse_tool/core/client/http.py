@@ -19,6 +19,10 @@ _CODE_RE = re.compile(r"Code:\s*(\d+)")
 class HttpChClient:
     """ChClient over clickhouse-connect's HTTP transport."""
 
+    stream_columns: tuple[str, ...] | None = None
+    last_query_id: str | None = None
+    last_read_bytes: int | None = None
+
     def __init__(
         self,
         *,
@@ -59,6 +63,9 @@ class HttpChClient:
             )
         except Exception as exc:
             raise translate_http_error(exc) from exc
+        self.last_query_id = getattr(result, "query_id", None) or None
+        read = getattr(result, "summary", {}).get("read_bytes")
+        self.last_read_bytes = int(read) if read is not None else None
         col_meta = tuple(
             ColumnMeta(name=name, ch_type=str(ch_type))
             for name, ch_type in zip(result.column_names, result.column_types, strict=True)
@@ -75,6 +82,8 @@ class HttpChClient:
             raise translate_http_error(exc) from exc
         try:
             with ctx:
+                names = getattr(getattr(ctx, "source", None), "column_names", None)
+                self.stream_columns = tuple(names) if names else None
                 for row in ctx:
                     yield tuple(row)
         except Exception as exc:

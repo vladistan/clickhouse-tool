@@ -72,5 +72,7 @@ def test_default_bucket_size_caps_at_the_largest_candidate_for_huge_windows() ->
     "window,expected",
     [("15m", "s"), ("1h", "s"), ("2h", "s"), ("3h", "m"), ("24h", "m"), ("7d", "m")],
 )
-def test_default_time_precision_drops_to_minutes_past_three_hours(window: str, expected: str) -> None:
+def test_default_time_precision_drops_to_minutes_past_three_hours(
+    window: str, expected: str
+) -> None:
     assert default_time_precision(window) == expected

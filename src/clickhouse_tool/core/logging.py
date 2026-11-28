@@ -33,12 +33,21 @@ class _LazyStderrFactory:
         return structlog.PrintLogger(file=sys.stderr)
 
 
+_state = {"verbose": False}
+
+
+def is_verbose() -> bool:
+    """True when the running command has ``-v`` set."""
+    return _state["verbose"]
+
+
 def setup_logging(verbose: bool = False) -> None:
     """Configure structlog for clickhouse-tool.
 
     Args:
         verbose: If True, set log level to DEBUG. Otherwise INFO.
     """
+    _state["verbose"] = verbose
     log_level = "debug" if verbose else "info"
 
     structlog.configure(

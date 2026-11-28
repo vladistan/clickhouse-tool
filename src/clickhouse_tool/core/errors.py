@@ -7,10 +7,23 @@ define its own code table or exception hierarchy.
 from __future__ import annotations
 
 import logging
+import re
 
 from clickhouse_tool.core.exit_codes import ExitCode
 
 logger = logging.getLogger(__name__)
+
+_STACK_MARK = " Stack trace:"
+_CODE_PREFIX = re.compile(r"^Code:\s*\d+\.?\s*")
+
+
+def server_summary(message: str) -> str:
+    """First useful line of a server message, without the code line, prefix or stack."""
+    for line in message.splitlines():
+        text = _CODE_PREFIX.sub("", line.strip()).removeprefix("DB::Exception:").strip()
+        if text:
+            return text.split(_STACK_MARK, 1)[0].strip()
+    return message.strip()
 
 
 class ClickhouseToolError(Exception):
@@ -26,6 +39,7 @@ class ClickhouseToolError(Exception):
         super().__init__(message)
         self.message = message
         self.code = code
+        self.hints: tuple[str, ...] = ()
 
 
 class ConfigError(ClickhouseToolError):
@@ -78,7 +92,7 @@ class PermissionDenied(ClickhouseToolError):
 
 class SchemaError(ClickhouseToolError):
     """Server reported an unknown table/column or malformed column metadata
-    (CH codes 60, 47, 81)."""
+    (CH codes 60, 47, 46, 81)."""
 
     exit_code = ExitCode.SCHEMA_ERROR
 
@@ -98,6 +112,7 @@ class ServerError(ClickhouseToolError):
 _CODE_TABLE: dict[int, type[ClickhouseToolError]] = {
     60: SchemaError,
     47: SchemaError,
+    46: SchemaError,
     81: SchemaError,
     159: QueryTimeout,
     160: QueryTimeout,
@@ -121,6 +136,6 @@ def map_server_code(code: int, message: str) -> ClickhouseToolError:
     """
     exc_type = _CODE_TABLE.get(code)
     if exc_type is None:
-        logger.warning("unmapped ClickHouse error code %s: %s", code, message)
+        logger.warning("unmapped ClickHouse error code %s: %s", code, server_summary(message))
         return ServerError(message, code=code)
     return exc_type(message, code=code)

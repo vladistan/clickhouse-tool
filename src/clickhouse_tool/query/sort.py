@@ -36,8 +36,10 @@ def canonicalise_sort(sort: str | None) -> str:
     if sort in SORT_ALIASES:
         return SORT_ALIASES[sort]
     tokens = sort.split()
-    if len(tokens) in (1, 2) and tokens[0] in _NATIVE_COLUMNS and (
-        len(tokens) == 1 or tokens[1] in _DIRECTIONS
+    if (
+        len(tokens) in (1, 2)
+        and tokens[0] in _NATIVE_COLUMNS
+        and (len(tokens) == 1 or tokens[1] in _DIRECTIONS)
     ):
         return sort
     accepted = ", ".join(sorted(set(SORT_ALIASES) | _NATIVE_COLUMNS))

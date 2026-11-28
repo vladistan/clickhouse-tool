@@ -9,11 +9,15 @@ from clickhouse_tool.cli.wiring import (
     ConnectionParams,
     _unwrap_credential,
     open_client,
+    resolve_flow_table,
     resolve_logs_table,
+    resolve_metric_sources,
 )
 from clickhouse_tool.core.client.factory import ClientProfile
 from clickhouse_tool.core.config import ResolvedProfile, SsmRef
 from clickhouse_tool.core.errors import ConfigError
+from clickhouse_tool.core.models import RowSet, SqlStatement
+from clickhouse_tool.query.intents import MetricSource
 
 pytestmark = pytest.mark.unit
 
@@ -101,3 +105,101 @@ def test_resolve_logs_table_rejects_malformed_identifier() -> None:
     profile = ResolvedProfile(database="ot el", logs_table="otel_logs")
     with pytest.raises(ConfigError):
         resolve_logs_table(profile)
+
+
+def test_resolve_flow_table_defaults_to_the_flowlogs_database() -> None:
+    assert resolve_flow_table(ResolvedProfile(database="otel")) == "flowlogs.flow_log"
+
+
+def test_resolve_flow_table_takes_a_profile_override() -> None:
+    profile = ResolvedProfile(flow_table="netflow.flows_v2")
+    assert resolve_flow_table(profile) == "netflow.flows_v2"
+
+
+def test_resolve_flow_table_puts_a_bare_name_in_the_profile_database() -> None:
+    profile = ResolvedProfile(database="otel", flow_table="flows")
+    assert resolve_flow_table(profile) == "otel.flows"
+
+
+@pytest.mark.parametrize("name", ["flowlogs.flow log", "a.b.c", "flowlogs.", ".flow_log"])
+def test_resolve_flow_table_rejects_a_malformed_name(name: str) -> None:
+    with pytest.raises(ConfigError):
+        resolve_flow_table(ResolvedProfile(flow_table=name))
+
+
+class _ProbeClient:
+    """Answers the column probe: the sum table has no HostName."""
+
+    def execute(self, statement: SqlStatement) -> RowSet:
+        columns = ["MetricName"] if statement.params["tbl"] == "otel_metrics_sum" else ["HostName"]
+        return RowSet(columns=(), rows=tuple((c,) for c in columns), row_count=len(columns))
+
+
+def test_resolve_metric_sources_probes_host_name_per_table() -> None:
+    profile = ResolvedProfile(database="default")
+    sources = resolve_metric_sources(profile, _ProbeClient(), "all")  # type: ignore[arg-type]
+    assert sources == (
+        MetricSource("gauge", "default.otel_metrics_gauge", has_host=True),
+        MetricSource("sum", "default.otel_metrics_sum", has_host=False),
+    )
+
+
+def test_resolve_metric_sources_single_kind() -> None:
+    sources = resolve_metric_sources(ResolvedProfile(database="otel"), _ProbeClient(), "sum")  # type: ignore[arg-type]
+    assert [s.table for s in sources] == ["otel.otel_metrics_sum"]
+
+
+class _TablesClient:
+    """Answers the column probe for only the named tables."""
+
+    def __init__(self, *tables: str) -> None:
+        self.tables = tables
+
+    def execute(self, statement: SqlStatement) -> RowSet:
+        rows = (("HostName",),) if statement.params["tbl"] in self.tables else ()
+        return RowSet(columns=(), rows=rows, row_count=len(rows))
+
+
+def test_all_kind_uses_the_gauge_table_alone_and_notes_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    client = _TablesClient("otel_metrics_gauge")
+    sources = resolve_metric_sources(ResolvedProfile(database="d"), client, "all")  # type: ignore[arg-type]
+    assert [s.kind for s in sources] == ["gauge"]
+    assert capsys.readouterr().err == (
+        "note: no sum table in this profile; showing gauge metrics only\n"
+    )
+
+
+def test_all_kind_uses_the_sum_table_alone_and_notes_it(capsys: pytest.CaptureFixture[str]) -> None:
+    client = _TablesClient("otel_metrics_sum")
+    sources = resolve_metric_sources(ResolvedProfile(database="d"), client, "all")  # type: ignore[arg-type]
+    assert [s.kind for s in sources] == ["sum"]
+    assert "no gauge table" in capsys.readouterr().err
+
+
+def test_all_kind_is_silent_when_both_tables_exist(capsys: pytest.CaptureFixture[str]) -> None:
+    client = _TablesClient("otel_metrics_gauge", "otel_metrics_sum")
+    sources = resolve_metric_sources(ResolvedProfile(database="d"), client, "all")  # type: ignore[arg-type]
+    assert [s.kind for s in sources] == ["gauge", "sum"]
+    assert capsys.readouterr().err == ""
+
+
+def test_explicit_kind_keeps_a_missing_table(capsys: pytest.CaptureFixture[str]) -> None:
+    sources = resolve_metric_sources(
+        ResolvedProfile(database="d"),
+        _TablesClient("otel_metrics_gauge"),  # type: ignore[arg-type]
+        "sum",
+    )
+    assert [(s.kind, s.has_host) for s in sources] == [("sum", False)]
+    assert capsys.readouterr().err == ""
+
+
+def test_all_kind_with_no_tables_keeps_both_sources() -> None:
+    sources = resolve_metric_sources(ResolvedProfile(database="d"), _TablesClient(), "all")  # type: ignore[arg-type]
+    assert [s.kind for s in sources] == ["gauge", "sum"]
+
+
+def test_resolve_metric_sources_rejects_an_unknown_kind() -> None:
+    with pytest.raises(ConfigError, match="unknown --kind"):
+        resolve_metric_sources(ResolvedProfile(), _ProbeClient(), "histogram")  # type: ignore[arg-type]

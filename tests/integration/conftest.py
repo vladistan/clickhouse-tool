@@ -8,9 +8,12 @@ integration``), not part of the offline gate.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import pytest
+
+from clickhouse_tool.core.client.base import ChClient
 
 
 @dataclass(frozen=True)
@@ -52,7 +55,7 @@ def pilot() -> PilotConnection:
 
 
 @pytest.fixture
-def native_client(pilot: PilotConnection):
+def native_client(pilot: PilotConnection) -> Iterator[ChClient]:
     from clickhouse_tool.core.client.native import NativeChClient
     from clickhouse_tool.core.errors import ClickhouseToolError
 
@@ -73,7 +76,7 @@ def native_client(pilot: PilotConnection):
 
 
 @pytest.fixture
-def http_client(pilot: PilotConnection):
+def http_client(pilot: PilotConnection) -> Iterator[ChClient]:
     from clickhouse_tool.core.client.http import HttpChClient
     from clickhouse_tool.core.errors import ClickhouseToolError
 

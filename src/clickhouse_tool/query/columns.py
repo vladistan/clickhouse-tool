@@ -76,6 +76,19 @@ def apply_lag_column(rows: RowSet, late_after_s: int, future_after_s: int) -> Ro
     )
 
 
+def source_expression(has_namespace: bool) -> str:
+    """SQL form of the ``source`` cell: namespace, docker container, Windows channel, log source."""
+    log_source = "LogAttributes['log.source']"
+    container = "ResourceAttributes['container.name']"
+    channel = f"replaceAll(replaceAll(substring({log_source}, 8), 'Microsoft-Windows-', ''), '/Operational', '')"
+    branches = ["notEmpty(Namespace), Namespace"] if has_namespace else []
+    branches += [
+        f"{log_source} = 'docker' AND notEmpty({container}), {container}",
+        f"startsWith({log_source}, 'winlog:'), {channel}",
+    ]
+    return f"multiIf({', '.join(branches)}, {log_source})"
+
+
 def layout_hidden_columns(has_namespace: bool) -> tuple[tuple[str, str], ...]:
     """Hidden columns the one-line layout reads: severity number and source facts."""
     columns: list[tuple[str, str]] = [("SeverityNumber", "__sev")]

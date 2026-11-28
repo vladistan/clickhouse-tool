@@ -7,7 +7,9 @@ so a bare import of this module never requires the driver package.
 from __future__ import annotations
 
 import contextlib
+import logging
 import re
+import uuid
 from collections.abc import Iterator
 from typing import Any
 
@@ -17,6 +19,7 @@ from clickhouse_tool.core.errors import (
     SchemaError,
     map_server_code,
 )
+from clickhouse_tool.core.logging import is_verbose
 from clickhouse_tool.core.models import ColumnMeta, RowSet, SqlStatement
 
 _CODE_RE = re.compile(r"Code:\s*(\d+)")
@@ -62,6 +65,10 @@ class NativeChClient:
     semantics stay the same.
     """
 
+    stream_columns: tuple[str, ...] | None = None
+    last_query_id: str | None = None
+    last_read_bytes: int | None = None
+
     def __init__(
         self,
         *,
@@ -76,6 +83,10 @@ class NativeChClient:
         query_timeout: float | None = None,
     ) -> None:
         from clickhouse_driver import Client
+
+        if not is_verbose():
+            # The driver logs each failed connect with a traceback; the CLI prints one line instead.
+            logging.getLogger("clickhouse_driver").setLevel(logging.CRITICAL)
 
         self.settings = build_query_settings(query_timeout)
         self._client = Client(
@@ -98,9 +109,14 @@ class NativeChClient:
 
     def execute(self, statement: SqlStatement) -> RowSet:
         sql = _escape_literal_percent_signs(statement.sql, statement.params)
+        self.last_query_id = str(uuid.uuid4())
         try:
             rows, columns = self._client.execute(
-                sql, statement.params, with_column_types=True, settings=statement.settings or None
+                sql,
+                statement.params,
+                with_column_types=True,
+                settings=statement.settings or None,
+                query_id=self.last_query_id,
             )
         except Exception as exc:
             raise translate_native_error(exc) from exc
@@ -124,6 +140,7 @@ class NativeChClient:
                 raise SchemaError(
                     "native backend did not return column metadata as the first streamed item"
                 )
+            self.stream_columns = tuple(name for name, _ in first)
             try:
                 for row in iterator:
                     yield tuple(row)

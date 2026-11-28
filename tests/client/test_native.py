@@ -1,10 +1,10 @@
 """Tests for NativeChClient."""
 
-# cspell:ignore uncoded
-
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterator
+from typing import Any, cast
 
 import pytest
 
@@ -23,7 +23,14 @@ class FakeDriverClient:
         self.executed: list[str] = []
         self.executed_iter: list[str] = []
 
-    def execute(self, sql, params=None, with_column_types=False, settings=None):
+    def execute(
+        self,
+        sql: str,
+        params: object = None,
+        with_column_types: bool = False,
+        settings: object = None,
+        query_id: str | None = None,
+    ) -> Any:
         self.executed.append(sql)
         if sql == "RAISE_CODED":
             from clickhouse_driver.errors import ServerException
@@ -37,44 +44,50 @@ class FakeDriverClient:
             return [(1, "a"), (2, "b")], [("id", "UInt32"), ("name", "String")]
         return [(1,), (2,)]
 
-    def execute_iter(self, sql, params=None, with_column_types=False, **kwargs: object):
+    def execute_iter(
+        self,
+        sql: str,
+        params: object = None,
+        with_column_types: bool = False,
+        **kwargs: object,
+    ) -> Iterator[object]:
         self.executed_iter.append(sql)
         if sql == "MALFORMED_HEADER":
 
-            def gen():
+            def malformed() -> Iterator[object]:
                 yield "not-a-header"
 
-            return gen()
+            return malformed()
         if sql == "RAISE_MID_STREAM":
 
-            def gen():
+            def mid_stream_failure() -> Iterator[object]:
                 yield [("id", "UInt32")]
                 from clickhouse_driver.errors import ServerException
 
                 raise ServerException("Code: 159. Timeout", code=159)
 
-            return gen()
+            return mid_stream_failure()
         if sql == "EMPTY":
 
-            def gen():
+            def empty() -> Iterator[object]:
                 return
                 yield  # pragma: no cover
 
-            return gen()
+            return empty()
 
-        def gen():
+        def rows() -> Iterator[object]:
             yield [("id", "UInt32")]
             yield (1,)
             yield (2,)
 
-        return gen()
+        return rows()
 
     def disconnect(self) -> None:
         self.disconnected = True
 
 
 @pytest.fixture
-def fake_client(monkeypatch) -> FakeDriverClient:
+def fake_client(monkeypatch: pytest.MonkeyPatch) -> FakeDriverClient:
     import clickhouse_driver
 
     holder: dict[str, FakeDriverClient] = {}
@@ -97,11 +110,11 @@ def fake_client(monkeypatch) -> FakeDriverClient:
     return holder["client"]
 
 
-def _client(fake_client: FakeDriverClient):
+def _client(fake_client: FakeDriverClient) -> Any:
     from clickhouse_tool.core.client.native import NativeChClient
 
     instance = NativeChClient.__new__(NativeChClient)
-    instance._client = fake_client
+    instance._client = cast("Any", fake_client)  # the fake only mimics the driver client
     return instance
 
 
@@ -112,7 +125,7 @@ def test_native_client_not_imported_at_module_scope() -> None:
     assert "clickhouse_driver" not in sys.modules
 
 
-def test_execute_returns_rowset_with_column_metadata(fake_client) -> None:
+def test_execute_returns_rowset_with_column_metadata(fake_client: FakeDriverClient) -> None:
     client = _client(fake_client)
     rowset = client.execute(SqlStatement(sql="SELECT id, name FROM t"))
     assert [c.name for c in rowset.columns] == ["id", "name"]
@@ -120,7 +133,9 @@ def test_execute_returns_rowset_with_column_metadata(fake_client) -> None:
     assert rowset.row_count == 2
 
 
-def test_execute_escapes_literal_percent_signs_but_not_placeholders(fake_client) -> None:
+def test_execute_escapes_literal_percent_signs_but_not_placeholders(
+    fake_client: FakeDriverClient,
+) -> None:
     client = _client(fake_client)
     client.execute(
         SqlStatement(
@@ -133,37 +148,37 @@ def test_execute_escapes_literal_percent_signs_but_not_placeholders(fake_client)
     ]
 
 
-def test_stream_escapes_literal_percent_signs(fake_client) -> None:
+def test_stream_escapes_literal_percent_signs(fake_client: FakeDriverClient) -> None:
     client = _client(fake_client)
     list(client.stream(SqlStatement(sql="SELECT '%Y' FROM t")))
     assert fake_client.executed_iter == ["SELECT '%%Y' FROM t"]
 
 
-def test_execute_translates_coded_server_error(fake_client) -> None:
+def test_execute_translates_coded_server_error(fake_client: FakeDriverClient) -> None:
     client = _client(fake_client)
     with pytest.raises(SchemaError):
         client.execute(SqlStatement(sql="RAISE_CODED"))
 
 
-def test_execute_translates_uncoded_transport_error(fake_client) -> None:
+def test_execute_translates_uncoded_transport_error(fake_client: FakeDriverClient) -> None:
     client = _client(fake_client)
     with pytest.raises(ConnectionFailed):
         client.execute(SqlStatement(sql="RAISE_UNCODED"))
 
 
-def test_stream_never_surfaces_column_header_as_a_row(fake_client) -> None:
+def test_stream_never_surfaces_column_header_as_a_row(fake_client: FakeDriverClient) -> None:
     client = _client(fake_client)
     rows = list(client.stream(SqlStatement(sql="SELECT id FROM t")))
     assert rows == [(1,), (2,)]
 
 
-def test_stream_raises_schema_error_on_malformed_first_item(fake_client) -> None:
+def test_stream_raises_schema_error_on_malformed_first_item(fake_client: FakeDriverClient) -> None:
     client = _client(fake_client)
     with pytest.raises(SchemaError):
         list(client.stream(SqlStatement(sql="MALFORMED_HEADER")))
 
 
-def test_stream_translates_mid_stream_failure(fake_client) -> None:
+def test_stream_translates_mid_stream_failure(fake_client: FakeDriverClient) -> None:
     from clickhouse_tool.core.errors import QueryTimeout
 
     client = _client(fake_client)
@@ -171,12 +186,12 @@ def test_stream_translates_mid_stream_failure(fake_client) -> None:
         list(client.stream(SqlStatement(sql="RAISE_MID_STREAM")))
 
 
-def test_stream_empty_result_yields_nothing(fake_client) -> None:
+def test_stream_empty_result_yields_nothing(fake_client: FakeDriverClient) -> None:
     client = _client(fake_client)
     assert list(client.stream(SqlStatement(sql="EMPTY"))) == []
 
 
-def test_stream_disconnects_on_early_abandonment(fake_client) -> None:
+def test_stream_disconnects_on_early_abandonment(fake_client: FakeDriverClient) -> None:
     client = _client(fake_client)
     gen = client.stream(SqlStatement(sql="SELECT id FROM t"))
     next(gen)
@@ -184,17 +199,17 @@ def test_stream_disconnects_on_early_abandonment(fake_client) -> None:
     assert fake_client.disconnected is True
 
 
-def test_close_disconnects(fake_client) -> None:
+def test_close_disconnects(fake_client: FakeDriverClient) -> None:
     client = _client(fake_client)
     client.close()
     assert fake_client.disconnected is True
 
 
-def test_default_settings_carry_no_timeout(fake_client) -> None:
+def test_default_settings_carry_no_timeout(fake_client: FakeDriverClient) -> None:
     assert fake_client.kwargs["settings"] == {"readonly": 2}
 
 
-def test_configured_query_timeout_reaches_driver_settings(monkeypatch) -> None:
+def test_configured_query_timeout_reaches_driver_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     import clickhouse_driver
 
     holder: dict[str, FakeDriverClient] = {}
@@ -228,3 +243,10 @@ def test_build_query_settings_carries_configured_timeout() -> None:
     from clickhouse_tool.core.client.native import build_query_settings
 
     assert build_query_settings(30.0) == {"readonly": 2, "max_execution_time": 30.0}
+
+
+def test_stream_exposes_column_names_from_the_header(fake_client: FakeDriverClient) -> None:
+    client = _client(fake_client)
+    assert client.stream_columns is None
+    list(client.stream(SqlStatement(sql="SELECT id FROM t")))
+    assert client.stream_columns == ("id",)

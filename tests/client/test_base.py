@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+from typing import Any
 
 import pytest
 
@@ -11,11 +12,11 @@ from clickhouse_tool.core.models import RowSet, SqlStatement
 pytestmark = pytest.mark.unit
 
 
-def test_fake_client_satisfies_chclient_protocol(fake_client) -> None:
+def test_fake_client_satisfies_chclient_protocol(fake_client: ChClient) -> None:
     assert isinstance(fake_client, ChClient)
 
 
-def test_fake_client_ping_execute_stream_close(fake_client) -> None:
+def test_fake_client_ping_execute_stream_close(fake_client: Any) -> None:
     stmt = SqlStatement(sql="SELECT 1")
     fake_client.ping()
     rowset = fake_client.execute(stmt)

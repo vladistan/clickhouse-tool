@@ -1,7 +1,5 @@
 """Tests for Sentry monitoring setup."""
 
-# cspell:ignore ssecret
-
 import gzip
 import http.server
 import json
@@ -18,6 +16,7 @@ import sentry_sdk
 
 from clickhouse_tool.__about__ import __version__
 from clickhouse_tool.cli import main
+from clickhouse_tool.cli.commands import logs as logs_command
 from clickhouse_tool.cli.commands.config import config as config_command
 from clickhouse_tool.core.errors import ConfigError, ConnectionFailed
 from clickhouse_tool.core.monitoring import (
@@ -212,7 +211,7 @@ def _run_cli(
         def explode(*_args: object, **_kwargs: object) -> None:
             raise failing_with
 
-        monkeypatch.setattr(main.logs, "wiring", MagicMock(load_profile=explode))
+        monkeypatch.setattr(logs_command, "wiring", MagicMock(load_profile=explode))
     with pytest.raises(SystemExit) as exit_info:
         main.run()
     sentry_sdk.flush(timeout=2)
@@ -293,7 +292,7 @@ def test_crash_report_carries_no_local_variable_values(
         raise RuntimeError("boom")
 
     monkeypatch.setattr(sys, "argv", ["clickhouse-tool", "logs"])
-    monkeypatch.setattr(main.logs, "wiring", MagicMock(load_profile=explode))
+    monkeypatch.setattr(logs_command, "wiring", MagicMock(load_profile=explode))
     with pytest.raises(SystemExit):
         main.run()
 
@@ -307,7 +306,7 @@ def test_crash_with_unreachable_sentry_still_exits_promptly(
     monkeypatch.setenv(_DSN_ENV_VAR, "http://key@127.0.0.1:9/1")
     monkeypatch.setattr(sys, "argv", ["clickhouse-tool", "logs"])
     monkeypatch.setattr(
-        main.logs, "wiring", MagicMock(load_profile=MagicMock(side_effect=RuntimeError("boom")))
+        logs_command, "wiring", MagicMock(load_profile=MagicMock(side_effect=RuntimeError("boom")))
     )
     started = time.monotonic()
 

@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from typer.testing import CliRunner
 
+from clickhouse_tool.cli import wiring
 from clickhouse_tool.cli.commands.facets import _humanize_last_seen
 from clickhouse_tool.cli.main import app
 from clickhouse_tool.core.config import ResolvedProfile
@@ -25,12 +26,10 @@ def _no_real_connection(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
 
     captured: dict[str, object] = {}
 
-    monkeypatch.setattr(
-        facets_module.wiring, "load_profile", lambda _p, **_k: ResolvedProfile()
-    )
-    monkeypatch.setattr(facets_module.wiring, "open_client", lambda _p: object())
-    monkeypatch.setattr(facets_module.wiring, "resolve_logs_table", lambda _p: _TABLE)
-    monkeypatch.setattr(facets_module.wiring, "resolve_metrics_table", lambda _p: _METRICS_TABLE)
+    monkeypatch.setattr(wiring, "load_profile", lambda _p, **_k: ResolvedProfile())
+    monkeypatch.setattr(wiring, "open_client", lambda _p, **_k: object())
+    monkeypatch.setattr(wiring, "resolve_logs_table", lambda _p: _TABLE)
+    monkeypatch.setattr(wiring, "resolve_metrics_table", lambda _p: _METRICS_TABLE)
 
     def _fake_run_statement(
         _client: object, statement: SqlStatement, _formatter: object, **kwargs: object
@@ -67,11 +66,12 @@ def test_metrics_stream_rejects_log_only_filters(
 def test_unknown_stream_fails_with_config_error_before_any_connection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import clickhouse_tool.cli.commands.facets as facets_module
 
     called = {"connected": False}
     monkeypatch.setattr(
-        facets_module.wiring, "load_profile", lambda *_a, **_k: called.__setitem__("connected", True)
+        wiring,
+        "load_profile",
+        lambda *_a, **_k: called.__setitem__("connected", True),
     )
     result = runner.invoke(app, ["hosts", "--stream", "bogus"])
     assert result.exit_code != 0
@@ -105,8 +105,13 @@ def test_shared_filter_flags_apply_identically_to_both_verbs(
 
 
 def test_humanize_last_seen_replaces_the_raw_datetime_column() -> None:
-    columns = (ColumnMeta(name="host", ch_type="String"), ColumnMeta(name="last_seen", ch_type="DateTime"))
-    rows = RowSet(columns=columns, rows=(("fw7", datetime.now(UTC) - timedelta(minutes=5)),), row_count=1)
+    columns = (
+        ColumnMeta(name="host", ch_type="String"),
+        ColumnMeta(name="last_seen", ch_type="DateTime"),
+    )
+    rows = RowSet(
+        columns=columns, rows=(("fw7", datetime.now(UTC) - timedelta(minutes=5)),), row_count=1
+    )
 
     result = _humanize_last_seen(rows)
 

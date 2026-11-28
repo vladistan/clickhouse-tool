@@ -6,12 +6,16 @@ exact-output assertion. This is what pushes toon.py's coverage bar to
 """
 
 import re
+from collections.abc import Callable
 
 import pytest
 
+from clickhouse_tool.core.models import RowSet
 from clickhouse_tool.formatters.toon import encode, render_field
 
 pytestmark = pytest.mark.unit
+
+_MakeRowset = Callable[[list[str], list[tuple[object, ...]]], RowSet]
 
 _HEADER_RE = re.compile(r"^result\[(\d+)\]\{[^}]*\}:$")
 
@@ -37,14 +41,14 @@ HOSTILE_CASES = [
 
 
 @pytest.mark.parametrize("label,raw,expected", HOSTILE_CASES, ids=[c[0] for c in HOSTILE_CASES])
-def test_hostile_field_exact_output(label, raw, expected):
+def test_hostile_field_exact_output(label: str, raw: str, expected: str) -> None:
     assert render_field(raw) == expected
 
 
 @pytest.mark.parametrize("label,raw,expected", HOSTILE_CASES, ids=[c[0] for c in HOSTILE_CASES])
 def test_hostile_field_round_trips_through_a_row_without_breaking_boundaries(
-    make_rowset, label, raw, expected
-):
+    make_rowset: _MakeRowset, label: str, raw: str, expected: str
+) -> None:
     rows = make_rowset(["a", "b"], [(raw, "sentinel")])
     document = encode(rows)
     lines = document.splitlines()
@@ -56,13 +60,15 @@ def test_hostile_field_round_trips_through_a_row_without_breaking_boundaries(
     assert lines[1] == f"  {expected},sentinel"
 
 
-def test_empty_string_and_null_are_distinguishable():
+def test_empty_string_and_null_are_distinguishable() -> None:
     assert render_field("") == '""'
     assert render_field(None) == "-"
     assert render_field("") != render_field(None)
 
 
-def test_wide_lifted_row_with_many_map_keys_encodes_without_header_drift(make_rowset):
+def test_wide_lifted_row_with_many_map_keys_encodes_without_header_drift(
+    make_rowset: _MakeRowset,
+) -> None:
     columns = [f"col_{i}" for i in range(200)]
     values = tuple(f"v{i},{i}" for i in range(200))
     rows = make_rowset(columns, [values])
@@ -75,7 +81,7 @@ def test_wide_lifted_row_with_many_map_keys_encodes_without_header_drift(make_ro
     assert lines[1].count('"') == 400  # every one of the 200 fields is quoted
 
 
-def test_full_hostile_corpus_preserves_header_count_invariant(make_rowset):
+def test_full_hostile_corpus_preserves_header_count_invariant(make_rowset: _MakeRowset) -> None:
     raws = [raw for _label, raw, _expected in HOSTILE_CASES]
     rows = make_rowset(["field"], [(raw,) for raw in raws])
     document = encode(rows)

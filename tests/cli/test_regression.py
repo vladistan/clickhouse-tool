@@ -37,11 +37,11 @@ def test_format_flag_wins_over_the_profile_default(monkeypatch: pytest.MonkeyPat
 
     captured: dict[str, object] = {}
     monkeypatch.setattr(
-        listing_module.wiring,
+        wiring,
         "load_profile",
         lambda _p, **_k: ResolvedProfile(default_format="toon"),
     )
-    monkeypatch.setattr(listing_module.wiring, "open_client", lambda _p: object())
+    monkeypatch.setattr(wiring, "open_client", lambda _p, **_k: object())
 
     def _fake_run(_client: object, _statement: object, formatter: object, **_kw: object) -> None:
         captured["formatter"] = formatter
@@ -59,11 +59,11 @@ def test_format_flag_falls_back_to_profile_default_when_unset(
 
     captured: dict[str, object] = {}
     monkeypatch.setattr(
-        listing_module.wiring,
+        wiring,
         "load_profile",
         lambda _p, **_k: ResolvedProfile(default_format="table"),
     )
-    monkeypatch.setattr(listing_module.wiring, "open_client", lambda _p: object())
+    monkeypatch.setattr(wiring, "open_client", lambda _p, **_k: object())
 
     def _fake_run(_client: object, _statement: object, formatter: object, **_kw: object) -> None:
         captured["formatter"] = formatter
@@ -84,10 +84,10 @@ def test_time_range_flag_wins_over_profile_window(monkeypatch: pytest.MonkeyPatc
 
     captured: dict[str, object] = {}
     monkeypatch.setattr(
-        logs_module.wiring, "load_profile", lambda _p, **_k: ResolvedProfile(default_window="7h")
+        wiring, "load_profile", lambda _p, **_k: ResolvedProfile(default_window="7h")
     )
-    monkeypatch.setattr(logs_module.wiring, "open_client", lambda _p: object())
-    monkeypatch.setattr(logs_module.wiring, "resolve_logs_table", lambda _p: "otel.otel_logs")
+    monkeypatch.setattr(wiring, "open_client", lambda _p, **_k: object())
+    monkeypatch.setattr(wiring, "resolve_logs_table", lambda _p: "otel.otel_logs")
     monkeypatch.setattr(logs_module, "probe_columns", lambda _c, _t: frozenset())
 
     def _fake_run(
@@ -115,11 +115,10 @@ def test_time_range_falls_back_to_documented_default_when_neither_set() -> None:
 def test_no_secret_reaches_stdout_or_stderr_on_success(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import clickhouse_tool.cli.commands.config as config_module
 
     secret = "s3cret-value-12345"  # pragma: allowlist secret # noqa: S105
     resolved = ResolvedProfile(password=secret)
-    monkeypatch.setattr(config_module.wiring, "load_profile", lambda _p, **_k: resolved)
+    monkeypatch.setattr(wiring, "load_profile", lambda _p, **_k: resolved)
     result = runner.invoke(app, ["config"])
     assert secret not in result.stdout
     assert secret not in capsys.readouterr().err
@@ -162,6 +161,9 @@ def test_stdout_carries_only_data_for_every_verb_in_every_format(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     class _FakeClient:
+        def ping(self) -> None:  # pragma: no cover
+            pass
+
         def execute(self, _statement: SqlStatement) -> RowSet:
             return RowSet(
                 columns=(ColumnMeta(name="a", ch_type="String"),), rows=(("v",),), row_count=1
@@ -220,6 +222,9 @@ def test_statement_through_a_mocked_client_and_formatter_to_stdout(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     class _FakeClient:
+        def ping(self) -> None:  # pragma: no cover
+            pass
+
         def execute(self, _statement: SqlStatement) -> RowSet:
             return RowSet(
                 columns=(ColumnMeta(name="msg", ch_type="String"),),

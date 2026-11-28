@@ -8,9 +8,9 @@ for every other verb.
 from __future__ import annotations
 
 import textwrap
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import UTC, datetime
 from typing import ClassVar
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -54,6 +54,8 @@ class LayoutOptions:
     glyphs: bool = True
     wrap: bool = False
     full_timestamps: bool = False
+    short_time_tolerance_s: int = 28800
+    clock: Callable[[], datetime] | None = None
 
 
 class LogLineFormatter:
@@ -68,16 +70,16 @@ class LogLineFormatter:
         names = [column.name for column in rows.columns]
         if not names:
             return
-        today = _today(self._o.tz)
+        now = _now(self._o.tz, self._o.clock)
         for row in rows.rows:
             values = dict(zip(names, row, strict=True))
-            yield from self._render(values, today)
+            yield from self._render(values, now)
 
     def format_stream(self, blocks: Iterator[RowSet]) -> Iterator[str]:
         for block in blocks:
             yield from self.format(block)
 
-    def _render(self, values: dict[str, object], today: date) -> Iterator[str]:
+    def _render(self, values: dict[str, object], now: datetime) -> Iterator[str]:
         o = self._o
         short = o.follow and o.terminal and not o.full_timestamps
         cells = [
@@ -86,7 +88,13 @@ class LogLineFormatter:
                 2 if o.terminal else 1,
             ),
             pad(
-                time_cell(str(values.get("ts", "")), today=today, short=short),
+                time_cell(
+                    str(values.get("ts", "")),
+                    today=now.date(),
+                    short=short,
+                    now=now,
+                    tolerance_s=o.short_time_tolerance_s,
+                ),
                 SHORT_TIME if short else FULL_TIME,
             ),
             pad(
@@ -141,8 +149,11 @@ def _int_or_none(value: object) -> int | None:
     return None if value is None else int(value)  # type: ignore[call-overload]
 
 
-def _today(tz: str) -> date:
+def _now(tz: str, clock: Callable[[], datetime] | None) -> datetime:
+    """Current time in ``tz``; ``clock`` replaces the system clock."""
     try:
-        return datetime.now(ZoneInfo(tz)).date()
+        zone: ZoneInfo | None = ZoneInfo(tz)
     except (ZoneInfoNotFoundError, ValueError):
-        return datetime.now().astimezone().date()
+        zone = None
+    current = clock() if clock else datetime.now(UTC)
+    return current.astimezone(zone)

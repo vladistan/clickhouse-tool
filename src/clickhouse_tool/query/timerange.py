@@ -28,9 +28,7 @@ def parse_time_range(window: str) -> tuple[int, str]:
     match = _PATTERN.match(window)
     if match is None:
         accepted = ", ".join(sorted(_UNIT_TO_INTERVAL))
-        raise ConfigError(
-            f"unrecognised time range '{window}'; unit must be one of: {accepted}"
-        )
+        raise ConfigError(f"unrecognised time range '{window}'; unit must be one of: {accepted}")
     count = int(match.group(1))
     unit = _UNIT_TO_INTERVAL[match.group(2)]
     return count, unit
@@ -51,17 +49,28 @@ def window_seconds(window: str) -> int:
     match = _PATTERN.match(window)
     if match is None:
         accepted = ", ".join(sorted(_UNIT_TO_INTERVAL))
-        raise ConfigError(
-            f"unrecognised time range '{window}'; unit must be one of: {accepted}"
-        )
+        raise ConfigError(f"unrecognised time range '{window}'; unit must be one of: {accepted}")
     return int(match.group(1)) * _UNIT_TO_SECONDS[match.group(2)]
 
 
 _BUCKET_CANDIDATES: tuple[tuple[int, str], ...] = (
-    (1, "1s"), (5, "5s"), (10, "10s"), (15, "15s"), (30, "30s"),
-    (60, "1m"), (300, "5m"), (600, "10m"), (900, "15m"), (1800, "30m"),
-    (3600, "1h"), (7200, "2h"), (10800, "3h"), (21600, "6h"), (43200, "12h"),
-    (86400, "1d"), (604800, "7d"),
+    (1, "1s"),
+    (5, "5s"),
+    (10, "10s"),
+    (15, "15s"),
+    (30, "30s"),
+    (60, "1m"),
+    (300, "5m"),
+    (600, "10m"),
+    (900, "15m"),
+    (1800, "30m"),
+    (3600, "1h"),
+    (7200, "2h"),
+    (10800, "3h"),
+    (21600, "6h"),
+    (43200, "12h"),
+    (86400, "1d"),
+    (604800, "7d"),
 )
 _TARGET_BUCKET_COUNT = 36
 

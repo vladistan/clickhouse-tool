@@ -7,6 +7,7 @@ only ever combine with AND.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import NamedTuple
 
@@ -22,6 +23,9 @@ _SEVERITY_LADDER: dict[str, int] = {
     "fatal": 21,
 }
 
+# IP protocol numbers the flow views name; any other protocol shows as its number.
+PROTOCOLS: dict[str, int] = {"icmp": 1, "tcp": 6, "udp": 17, "gre": 47, "esp": 50, "icmp6": 58}
+
 _TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9]{3,}$")
 
 
@@ -32,16 +36,47 @@ class Predicate(NamedTuple):
     params: dict[str, object]
 
 
-def host_predicate(value: str, pname: str = "host") -> Predicate:
-    return Predicate(sql=f"HostName = %({pname})s", params={pname: value})
+def host_predicate(value: str, pname: str = "host", column: str = "HostName") -> Predicate:
+    return Predicate(sql=f"{column} = %({pname})s", params={pname: value})
 
 
-def service_predicate(value: str, pname: str = "service") -> Predicate:
-    return Predicate(sql=f"ServiceName = %({pname})s", params={pname: value})
+def _match_predicate(column: str, value: str, pname: str) -> Predicate:
+    """Match ``column`` against comma-separated values; ``*`` is a wildcard.
+
+    One exact value is ``=``, several are ``has``, one wildcard is LIKE,
+    and a wildcard among several becomes one anchored regex, never OR.
+    """
+    parts = [part.strip() for part in value.split(",") if part.strip()]
+    if not parts:
+        raise ConfigError("filter value is empty")
+    wild = any("*" in part for part in parts)
+    if len(parts) == 1 and not wild:
+        return Predicate(sql=f"{column} = %({pname})s", params={pname: parts[0]})
+    if not wild:
+        return Predicate(sql=f"has(%({pname})s, {column})", params={pname: parts})
+    if len(parts) == 1:
+        like = re.sub(r"([\\%_])", r"\\\1", parts[0]).replace("*", "%")
+        return Predicate(sql=f"{column} LIKE %({pname})s", params={pname: like})
+    alternatives = "|".join(
+        ".*".join(re.sub(r"([\\.+?()\[\]{}|^$])", r"\\\1", piece) for piece in part.split("*"))
+        for part in parts
+    )
+    return Predicate(sql=f"match({column}, %({pname})s)", params={pname: f"^(?:{alternatives})$"})
 
 
-def namespace_predicate(value: str, pname: str = "namespace") -> Predicate:
-    return Predicate(sql=f"Namespace = %({pname})s", params={pname: value})
+def match_predicate(column: str, value: str, pname: str) -> Predicate:
+    """Public form of :func:`_match_predicate` for filters on any text column."""
+    return _match_predicate(column, value, pname)
+
+
+def service_predicate(value: str, pname: str = "service", column: str = "ServiceName") -> Predicate:
+    return _match_predicate(column, value, pname)
+
+
+def namespace_predicate(
+    value: str, pname: str = "namespace", column: str = "Namespace"
+) -> Predicate:
+    return _match_predicate(column, value, pname)
 
 
 def container_predicate(value: str, pname: str = "container") -> Predicate:
@@ -52,10 +87,79 @@ def container_predicate(value: str, pname: str = "container") -> Predicate:
 
 
 def level_predicate(level: str, pname: str = "level") -> Predicate:
-    if level not in _SEVERITY_LADDER:
+    """At-or-above filter: a level name (``warning`` aliases ``warn``) or number 1-24."""
+    key = level.strip().lower()
+    if key == "warning":
+        key = "warn"
+    if key in _SEVERITY_LADDER:
+        number = _SEVERITY_LADDER[key]
+    elif key.isdigit() and 1 <= int(key) <= 24:
+        number = int(key)
+    else:
         accepted = ", ".join(_SEVERITY_LADDER)
-        raise ConfigError(f"unknown level '{level}'; accepted: {accepted}")
-    return Predicate(sql=f"SeverityNumber >= %({pname})s", params={pname: _SEVERITY_LADDER[level]})
+        raise ConfigError(f"unknown level '{level}'; accepted: {accepted}, or a number 1-24")
+    return Predicate(sql=f"SeverityNumber >= %({pname})s", params={pname: number})
+
+
+def _parts(value: str) -> list[str]:
+    parts = [part.strip() for part in value.split(",") if part.strip()]
+    if not parts:
+        raise ConfigError("filter value is empty")
+    return parts
+
+
+def _network(part: str) -> str:
+    try:
+        return str(ipaddress.ip_network(part, strict=False))
+    except ValueError:
+        raise ConfigError(f"'{part}' is not an IP address or CIDR prefix") from None
+
+
+def address_predicate(value: str, pname: str, column: str) -> Predicate:
+    """Match an address column against comma-separated values, as :func:`_match_predicate` does.
+
+    A value with ``/`` makes every value a CIDR prefix, tested with ``isIPAddressInRange``.
+    A column value that is not an address never matches.
+    """
+    parts = _parts(value)
+    if not any("/" in part for part in parts):
+        return _match_predicate(column, value, pname)
+    if any("*" in part for part in parts):
+        raise ConfigError("a CIDR filter cannot also use the * wildcard")
+    test = (
+        f"if(isIPv4String({column}) + isIPv6String({column}) > 0, "
+        f"isIPAddressInRange({column}, r), 0)"
+    )
+    return Predicate(
+        sql=f"arrayExists(r -> {test}, %({pname})s)",
+        params={pname: [_network(part) for part in parts]},
+    )
+
+
+def port_predicate(value: str, pname: str = "port") -> Predicate:
+    """Match flows whose source or destination port is any of the comma-separated ports."""
+    ports = []
+    for part in _parts(value):
+        if not part.isdigit() or int(part) > 65535:
+            raise ConfigError(f"'{part}' is not a port number (0-65535)")
+        ports.append(int(part))
+    return Predicate(sql=f"hasAny([srcport, dstport], %({pname})s)", params={pname: ports})
+
+
+def protocol_predicate(value: str, pname: str = "proto") -> Predicate:
+    """Match an IP protocol by name (see :data:`PROTOCOLS`) or number, comma-separated."""
+    numbers = []
+    for part in _parts(value):
+        number = PROTOCOLS.get(part.lower())
+        if number is None:
+            if not part.isdigit() or int(part) > 255:
+                accepted = ", ".join(PROTOCOLS)
+                raise ConfigError(f"unknown protocol '{part}'; accepted: {accepted}, or 0-255")
+            number = int(part)
+        numbers.append(number)
+    if len(numbers) == 1:
+        return Predicate(sql=f"protocol = %({pname})s", params={pname: numbers[0]})
+    return Predicate(sql=f"has(%({pname})s, protocol)", params={pname: numbers})
 
 
 def metric_name_predicate(name: str, pname: str = "name") -> Predicate:

@@ -24,6 +24,7 @@ pytestmark = pytest.mark.unit
 _TABLE_CASES = [
     (60, SchemaError),
     (47, SchemaError),
+    (46, SchemaError),
     (81, SchemaError),
     (159, QueryTimeout),
     (160, QueryTimeout),
@@ -91,3 +92,19 @@ def test_error_string_form_never_echoes_a_secret_marker(exc: ClickhouseToolError
     # Full secret-leak tests live alongside SSM resolution.
     text = str(exc)
     assert text == exc.message
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (
+            "Code: 47.\nDB::Exception: Unknown identifier `x`. Stack trace:\n\n0. DB::Exception",
+            "Unknown identifier `x`.",
+        ),
+        ("Code: 60. DB::Exception: no such table", "no such table"),
+        ("plain failure", "plain failure"),
+        ("Code: 1.", "Code: 1."),
+    ],
+)
+def test_server_summary_keeps_the_first_useful_line(message: str, expected: str) -> None:
+    assert errors.server_summary(message) == expected

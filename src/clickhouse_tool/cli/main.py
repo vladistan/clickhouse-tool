@@ -6,14 +6,31 @@ The only place in the package that decides an exit code.
 from __future__ import annotations
 
 import os
+import re
 import sys
+import traceback
 
 import typer
 
+from clickhouse_tool.cli.commands import (
+    attributes,
+    cloudtrail,
+    facets,
+    flows,
+    gaps,
+    listing,
+    logs,
+    metrics,
+    query,
+    sources,
+    tables,
+)
 from clickhouse_tool.cli.commands import config as config_command
-from clickhouse_tool.cli.commands import facets, listing, logs, metrics, query, tables
-from clickhouse_tool.core.errors import ClickhouseToolError
+from clickhouse_tool.core import tracing
+from clickhouse_tool.core.client.resilient import is_connection_failure, short_reason
+from clickhouse_tool.core.errors import ClickhouseToolError, ConnectionFailed, server_summary
 from clickhouse_tool.core.exit_codes import ExitCode
+from clickhouse_tool.core.logging import is_verbose
 from clickhouse_tool.core.monitoring import report_crash, setup_sentry
 
 # Frees the single-letter flag from typer's default help binding so a verb
@@ -25,12 +42,18 @@ app = typer.Typer(
 )
 
 app.command("logs")(logs.logs)
+app.add_typer(flows.app, name="flows")
+app.command("cloudtrail")(cloudtrail.cloudtrail)
+app.command("facets")(attributes.facets)
+app.command("sources")(sources.sources)
+app.command("seen")(sources.seen)
+app.command("gaps")(gaps.gaps)
 app.command("hosts")(facets.hosts)
 app.command("services")(facets.services)
 app.command("list")(listing.list_)
 app.command("lift")(listing.lift)
 app.command("query")(query.query)
-app.command("config")(config_command.config)
+app.add_typer(config_command.app, name="config")
 app.command("tables")(tables.tables)
 app.add_typer(metrics.app, name="metrics")
 
@@ -47,6 +70,7 @@ def _command_names(typer_app: typer.Typer) -> frozenset[str]:
 
 
 _COMMAND_NAMES = _command_names(app)
+_SERVER_GUESS = re.compile(r"\s*Maybe you meant: \[[^\]]*\]\.?")
 # Set to any non-empty value to raise after startup: verifies crash reporting end to end.
 FORCE_CRASH_ENV_VAR = "CLICKHOUSE_TOOL_FORCE_CRASH"
 
@@ -54,12 +78,28 @@ FORCE_CRASH_ENV_VAR = "CLICKHOUSE_TOOL_FORCE_CRASH"
 def run() -> None:
     """Entry point installed as the ``clickhouse-tool`` console script."""
     setup_sentry(commands=_COMMAND_NAMES)
+    tracing.start_command(sys.argv[1:], _COMMAND_NAMES)
+    status = "ok"
+    try:
+        _run()
+    except SystemExit as exc:
+        status = {0: "ok", None: "ok", 130: "cancelled"}.get(exc.code, "internal_error")  # type: ignore[arg-type]
+        raise
+    except BaseException:
+        status = "internal_error"
+        raise
+    finally:
+        tracing.finish_command(status)
+        tracing.flush()
+
+
+def _run() -> None:
     try:
         if os.environ.get(FORCE_CRASH_ENV_VAR):
             raise RuntimeError(f"forced crash: {FORCE_CRASH_ENV_VAR} is set")
         app()
     except ClickhouseToolError as exc:
-        typer.echo(f"Error: {exc.message}", err=True)
+        typer.echo(_error_text(exc), err=True)
         raise SystemExit(int(exc.exit_code)) from None
     except BrokenPipeError:
         _silence_broken_pipe()
@@ -69,9 +109,30 @@ def run() -> None:
     except SystemExit:
         raise
     except Exception as exc:
+        if is_connection_failure(exc):
+            typer.echo(f"Error: connection failed: {short_reason(exc)}", err=True)
+            raise SystemExit(int(ExitCode.CONNECTION_FAILED)) from None
         report_crash(exc)
         typer.echo(f"Error: {exc}", err=True)
         raise SystemExit(int(ExitCode.GENERAL_ERROR)) from None
+
+
+def _error_text(exc: ClickhouseToolError) -> str:
+    """The stderr text: one ``error: code N: ...`` line for a server error, full detail with -v."""
+    if exc.code is None:
+        if isinstance(exc, ConnectionFailed) and not is_verbose():
+            return f"Error: connection failed: {short_reason(exc)}"
+        return f"Error: {exc.message}"
+    summary = server_summary(exc.message)
+    if exc.hints:
+        summary = _SERVER_GUESS.sub("", summary)
+    text = f"error: code {exc.code}: {summary}"
+    if exc.hints:
+        text += f" did you mean: {', '.join(exc.hints)}"
+    if is_verbose():
+        trace = "".join(traceback.format_exception(exc))
+        text += f"\n{exc.message}\n{trace}"
+    return text
 
 
 def _silence_broken_pipe() -> None:

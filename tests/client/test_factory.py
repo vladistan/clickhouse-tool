@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import dataclass
+from typing import Any
 
 import pytest
 
@@ -25,7 +26,7 @@ class FakeProfile:
     query_timeout: float = 60.0
 
 
-def test_native_transport_selects_native_client(monkeypatch) -> None:
+def test_native_transport_selects_native_client(monkeypatch: pytest.MonkeyPatch) -> None:
     import clickhouse_driver
 
     monkeypatch.setattr(clickhouse_driver, "Client", lambda **kwargs: object())
@@ -36,7 +37,7 @@ def test_native_transport_selects_native_client(monkeypatch) -> None:
     assert isinstance(client, NativeChClient)
 
 
-def test_http_transport_selects_http_client(monkeypatch) -> None:
+def test_http_transport_selects_http_client(monkeypatch: pytest.MonkeyPatch) -> None:
     import clickhouse_connect
 
     monkeypatch.setattr(clickhouse_connect, "get_client", lambda **kwargs: object())
@@ -60,18 +61,18 @@ def test_unrecognised_transport_raises_before_any_socket_opens() -> None:
     assert "clickhouse_connect" not in sys.modules
 
 
-def test_no_cross_backend_fallback(monkeypatch) -> None:
+def test_no_cross_backend_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     """A failure constructing the selected backend must not try the other one."""
     import clickhouse_driver
 
-    def failing_ctor(**kwargs: object):
+    def failing_ctor(**kwargs: object) -> object:
         raise RuntimeError("native construction failed")
 
     monkeypatch.setattr(clickhouse_driver, "Client", failing_ctor)
 
     http_attempted = False
 
-    def fake_get_client(**kwargs: object):
+    def fake_get_client(**kwargs: object) -> object:
         nonlocal http_attempted
         http_attempted = True
         return object()
@@ -88,17 +89,19 @@ def test_no_cross_backend_fallback(monkeypatch) -> None:
     assert http_attempted is False
 
 
-def test_both_transports_receive_the_same_configured_query_timeout(monkeypatch) -> None:
+def test_both_transports_receive_the_same_configured_query_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import clickhouse_connect
     import clickhouse_driver
 
-    captured: dict[str, object] = {}
+    captured: dict[str, Any] = {}
 
-    def fake_native_ctor(**kwargs: object):
+    def fake_native_ctor(**kwargs: object) -> object:
         captured["native_settings"] = kwargs["settings"]
         return object()
 
-    def fake_http_ctor(**kwargs: object):
+    def fake_http_ctor(**kwargs: object) -> object:
         captured["http_settings"] = kwargs["settings"]
         return object()
 

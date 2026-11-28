@@ -5,9 +5,12 @@ from __future__ import annotations
 import pytest
 from typer.testing import CliRunner
 
+from clickhouse_tool.cli import wiring
 from clickhouse_tool.cli.main import app
 from clickhouse_tool.core.config import ResolvedProfile
-from clickhouse_tool.formatters import JsonFormatter, TableFormatter, ToonFormatter
+from clickhouse_tool.formatters.json import JsonFormatter
+from clickhouse_tool.formatters.table import TableFormatter
+from clickhouse_tool.formatters.toon import ToonFormatter
 
 pytestmark = pytest.mark.unit
 
@@ -20,11 +23,15 @@ def _no_real_connection(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
 
     captured: dict[str, object] = {}
     monkeypatch.setattr(
-        listing_module.wiring, "load_profile", lambda _p, **_k: ResolvedProfile(default_format="toon")
+        wiring,
+        "load_profile",
+        lambda _p, **_k: ResolvedProfile(default_format="toon"),
     )
-    monkeypatch.setattr(listing_module.wiring, "open_client", lambda _p: object())
+    monkeypatch.setattr(wiring, "open_client", lambda _p, **_k: object())
 
-    def _fake_run_statement(_client: object, statement: object, formatter: object, **kwargs: object) -> None:
+    def _fake_run_statement(
+        _client: object, statement: object, formatter: object, **kwargs: object
+    ) -> None:
         captured["statement"] = statement
         captured["formatter"] = formatter
 

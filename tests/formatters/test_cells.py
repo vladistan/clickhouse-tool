@@ -1,7 +1,5 @@
 """Tests for the one-line layout's cell renderers."""
 
-# cspell:ignore ouncer qrstuvwxyz
-
 from __future__ import annotations
 
 from datetime import date
@@ -87,7 +85,7 @@ def test_time_cell_is_short_only_for_today() -> None:
     ("host", "expected"),
     [
         ("clickhouse-1.example.com", "clickhouse-1"),
-        ("10.0.12.7", "10.0.12.7"),
+        ("203.0.113.12", "203.0.113.12"),
         ("fd00::1:2", "fd00::1:2"),
         ("192.0.2.10", "192.0.2.10"),
         ("gk3-kube-v0-nap-aj8bs4r8-d217e80c-ngd7", "gk3-..7e80c-ngd7"),

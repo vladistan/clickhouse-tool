@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from typing import ClassVar
 
 from clickhouse_tool.core.models import RowSet
-from clickhouse_tool.formatters.json import json_record
+from clickhouse_tool.formatters.json import json_record, unique_names
 
 
 class NdjsonFormatter:
@@ -21,7 +21,7 @@ class NdjsonFormatter:
     streaming: ClassVar[bool] = True
 
     def format(self, rows: RowSet) -> Iterator[str]:
-        names = [column.name for column in rows.columns]
+        names = unique_names([column.name for column in rows.columns])
         for row in rows.rows:
             yield json.dumps(json_record(names, row))
 

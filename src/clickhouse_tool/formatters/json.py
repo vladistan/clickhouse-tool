@@ -31,6 +31,24 @@ def json_value(value: object) -> object:
     return value
 
 
+def unique_names(names: list[str]) -> list[str]:
+    """``names`` with each later duplicate renamed ``name_2``, ``name_3``; the first keeps its name."""
+    seen: dict[str, int] = {}
+    taken = set(names)
+    result = []
+    for name in names:
+        count = seen.get(name, 0) + 1
+        seen[name] = count
+        if count > 1:
+            while (candidate := f"{name}_{count}") in taken:
+                count += 1
+            seen[name] = count
+            taken.add(candidate)
+            name = candidate
+        result.append(name)
+    return result
+
+
 def json_record(names: list[str], row: tuple[object, ...]) -> dict[str, object]:
     """One row as a JSON object; ``lag_s`` appears only on flagged rows."""
     return {
@@ -46,7 +64,7 @@ class JsonFormatter:
     streaming: ClassVar[bool] = False
 
     def format(self, rows: RowSet) -> Iterator[str]:
-        names = [column.name for column in rows.columns]
+        names = unique_names([column.name for column in rows.columns])
         records = [json_record(names, row) for row in rows.rows]
         yield _json.dumps(records)
 

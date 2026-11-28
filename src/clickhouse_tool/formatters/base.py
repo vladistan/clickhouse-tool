@@ -27,6 +27,19 @@ class Formatter(Protocol):
         ...
 
 
+@runtime_checkable
+class PendingLines(Protocol):
+    """A formatter that holds lines back; the caller prints what these return."""
+
+    def idle(self) -> Iterator[str]:
+        """Lines held long enough, to print between batches."""
+        ...
+
+    def flush(self) -> Iterator[str]:
+        """Every held line, at the end of the run."""
+        ...
+
+
 class FormatterRegistry:
     """A plain name-to-class map of registered formatters.
 

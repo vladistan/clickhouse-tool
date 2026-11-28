@@ -11,9 +11,18 @@ import tomllib
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, SecretStr, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 
+from clickhouse_tool.cli.replay import parse_slowdown
 from clickhouse_tool.core.errors import ConfigError
+from clickhouse_tool.query.timerange import parse_time_range
 
 USER_CONFIG_PATH = Path.home() / ".config" / "clickhouse-tool" / "config.toml"
 PROJECT_CONFIG_PATH = Path("clickhouse-tool.toml")
@@ -27,6 +36,7 @@ _DEFAULTS: dict[str, Any] = {
     "database": "default",
     "secure": False,
     "logs_table": "otel_logs",
+    "flow_table": "flowlogs.flow_log",
     "connect_timeout": 10,
     "query_timeout": 60,
 }
@@ -39,6 +49,7 @@ _OVERRIDABLE_FIELDS = (
     "database",
     "secure",
     "logs_table",
+    "flow_table",
     "connect_timeout",
     "query_timeout",
     "user",
@@ -95,10 +106,92 @@ class Profile(BaseModel):
     password: Secret | None = None
     secure: bool = _DEFAULTS["secure"]
     logs_table: str = _DEFAULTS["logs_table"]
+    flow_table: str = _DEFAULTS["flow_table"]
     connect_timeout: int = _DEFAULTS["connect_timeout"]
     query_timeout: int = _DEFAULTS["query_timeout"]
     aws_profile: str | None = None
     aws_region: str | None = None
+    flow_delay: str | None = None
+    flow_interval: float | None = None
+    flow_slowdown: str | None = None
+    log_delay: str | None = None
+    log_interval: float | None = None
+    log_slowdown: str | None = None
+    store_label: str | None = None
+
+    @field_validator("flow_delay", mode="before")
+    @classmethod
+    def _check_flow_delay(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        try:
+            if not isinstance(value, str) or parse_time_range(value)[0] == 0:
+                raise ConfigError("not a positive duration")
+        except ConfigError:
+            msg = f"flow_delay must be a positive duration like '25m' or '4h', got {value!r}"
+            raise ValueError(msg) from None
+        return value
+
+    @field_validator("flow_interval", mode="before")
+    @classmethod
+    def _check_flow_interval(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+            msg = f"flow_interval must be a number of seconds greater than 0, got {value!r}"
+            raise ValueError(msg)
+        return float(value)
+
+    @field_validator("flow_slowdown", mode="before")
+    @classmethod
+    def _check_flow_slowdown(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        try:
+            if not isinstance(value, str):
+                raise ConfigError("not a string")
+            parse_slowdown(value)
+        except ConfigError:
+            msg = f"flow_slowdown must be N, 1/N or aR like 'a1' or '1/5', got {value!r}"
+            raise ValueError(msg) from None
+        return value
+
+    @field_validator("log_delay", mode="before")
+    @classmethod
+    def _check_log_delay(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        try:
+            if not isinstance(value, str) or parse_time_range(value)[0] == 0:
+                raise ConfigError("not a positive duration")
+        except ConfigError:
+            msg = f"log_delay must be a positive duration like '1m' or '4h', got {value!r}"
+            raise ValueError(msg) from None
+        return value
+
+    @field_validator("log_interval", mode="before")
+    @classmethod
+    def _check_log_interval(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+            msg = f"log_interval must be a number of seconds greater than 0, got {value!r}"
+            raise ValueError(msg)
+        return float(value)
+
+    @field_validator("log_slowdown", mode="before")
+    @classmethod
+    def _check_log_slowdown(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        try:
+            if not isinstance(value, str):
+                raise ConfigError("not a string")
+            parse_slowdown(value)
+        except ConfigError:
+            msg = f"log_slowdown must be N, 1/N or aR like 'a1' or '1/5', got {value!r}"
+            raise ValueError(msg) from None
+        return value
 
 
 class LayoutWidths(BaseModel):
@@ -129,10 +222,12 @@ class AppConfig(BaseModel):
     default_window: str = "2h"
     default_timezone: str = "local"
     sentry_dsn: str | None = None
+    slow_query_s: float | None = None
     aws_profile: str | None = None
     aws_region: str | None = None
     late_after_s: int = 124
     future_after_s: int = 5
+    short_time_tolerance_s: int = 28800
     layout: LayoutConfig = LayoutConfig()
     profiles: dict[str, Profile] = {}
 
@@ -153,6 +248,7 @@ class ResolvedProfile(BaseModel):
     password: Secret | SecretStr | None = None
     secure: bool = _DEFAULTS["secure"]
     logs_table: str = _DEFAULTS["logs_table"]
+    flow_table: str = _DEFAULTS["flow_table"]
     connect_timeout: int = _DEFAULTS["connect_timeout"]
     query_timeout: int = _DEFAULTS["query_timeout"]
     default_format: str = "toon"
@@ -160,9 +256,17 @@ class ResolvedProfile(BaseModel):
     default_timezone: str = "local"
     late_after_s: int = 124
     future_after_s: int = 5
+    short_time_tolerance_s: int = 28800
     layout: LayoutConfig = LayoutConfig()
     aws_profile: str | None = None
     aws_region: str | None = None
+    flow_delay: str | None = None
+    flow_interval: float | None = None
+    flow_slowdown: str | None = None
+    log_delay: str | None = None
+    log_interval: float | None = None
+    log_slowdown: str | None = None
+    store_label: str | None = None
     active_profile: str | None = None
     sources: dict[str, str] = {}
 
@@ -265,6 +369,7 @@ def resolve_profile(
     resolved["default_timezone"] = config.default_timezone
     resolved["late_after_s"] = config.late_after_s
     resolved["future_after_s"] = config.future_after_s
+    resolved["short_time_tolerance_s"] = config.short_time_tolerance_s
     resolved["layout"] = config.layout
     for key in resolved:
         sources[key] = "default"

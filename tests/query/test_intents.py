@@ -1,5 +1,7 @@
 """Tests for intent dataclasses."""
 
+from typing import cast
+
 import pytest
 
 from clickhouse_tool.query.intents import CountIntent, Filters, LogsIntent
@@ -41,7 +43,8 @@ def test_count_intent_is_a_distinct_type_not_a_mutated_logs_intent() -> None:
     count_intent = CountIntent.from_logs_intent(logs_intent)
 
     assert isinstance(count_intent, CountIntent)
-    assert not isinstance(count_intent, LogsIntent)
+    # Cast to ``object``: mypy knows the two classes cannot overlap and flags the check.
+    assert not isinstance(cast("object", count_intent), LogsIntent)
     assert count_intent.filters == filters
     assert not hasattr(count_intent, "columns")
     assert not hasattr(count_intent, "limit")

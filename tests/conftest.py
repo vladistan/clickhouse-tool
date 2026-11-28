@@ -74,3 +74,11 @@ def _sentry_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     otherwise send it to the built-in DSN.
     """
     monkeypatch.setenv("CLICKHOUSE_TOOL_SENTRY_DSN", "")
+
+
+@pytest.fixture(autouse=True)
+def _no_user_tables(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Keep the suite off the real tables dir: no user table files unless a test adds some."""
+    monkeypatch.setenv("CLICKHOUSE_TOOL_TABLES_DIR", str(tmp_path_factory.mktemp("no_tables")))

@@ -16,15 +16,24 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import sentry_sdk
+from sentry_sdk.integrations.atexit import AtexitIntegration
 
 from clickhouse_tool.__about__ import __version__
+from clickhouse_tool.core import tracing
 from clickhouse_tool.core.config import load_layers
 from clickhouse_tool.core.errors import ConfigError
 
 _DISTRIBUTION = "clickhouse-tool"
 _DSN_ENV_VAR = "CLICKHOUSE_TOOL_SENTRY_DSN"
 _FLUSH_TIMEOUT_S = 2.0
+# Seconds the exit hook waits for queued events; the command's own flush runs first.
+_SHUTDOWN_TIMEOUT_S = 0.5
+_SLOW_ENV_VAR = "CLICKHOUSE_TOOL_SLOW_QUERY_S"
 _DEFAULT_DSN = "https://2931aea481d7dee6cfec6081784dd77c@o4508594232426496.ingest.us.sentry.io/4512104538832896"  # pragma: allowlist secret  # gitleaks:allow
+
+
+def _quiet_shutdown(pending: int, timeout: float) -> None:
+    """Replace Sentry's "attempting to send pending events" banner: exit stays silent."""
 
 
 def resolve_dsn() -> tuple[str, str]:
@@ -45,6 +54,21 @@ def _config_file_dsn() -> str | None:
         return load_layers().sentry_dsn
     except (ConfigError, OSError):
         return None
+
+
+def resolve_slow_query_s() -> float:
+    """Seconds above which a query span is tagged slow: env, then config, then 2."""
+    raw = os.environ.get(_SLOW_ENV_VAR)
+    if raw:
+        try:
+            return float(raw)
+        except ValueError:
+            return tracing.DEFAULT_SLOW_QUERY_S
+    try:
+        configured = load_layers().slow_query_s
+    except (ConfigError, OSError):
+        configured = None
+    return tracing.DEFAULT_SLOW_QUERY_S if configured is None else configured
 
 
 def mask_dsn(dsn: str) -> str:
@@ -116,7 +140,10 @@ def setup_sentry(environment: str | None = None, commands: frozenset[str] = froz
         include_local_variables=False,
         max_breadcrumbs=0,
         before_send=before_send,
+        shutdown_timeout=_SHUTDOWN_TIMEOUT_S,
+        integrations=[AtexitIntegration(callback=_quiet_shutdown)],
     )
+    tracing.activate(resolve_slow_query_s())
 
 
 def report_crash(exc: BaseException) -> None:

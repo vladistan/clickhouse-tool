@@ -7,7 +7,7 @@ empty value gets quoted. ``None`` is ``-``.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import datetime
 from typing import ClassVar
 
@@ -36,11 +36,27 @@ def _escape(text: str) -> str:
     return "".join(_ESCAPES.get(char, char) for char in text)
 
 
+def _map_text(value: Mapping[object, object]) -> str:
+    pairs = []
+    for key in sorted(value, key=str):
+        item = str(value[key])
+        pairs.append(f'{key}="{_escape(item)}"' if " " in item else f"{key}={item}")
+    return " ".join(pairs)
+
+
 def render_field(value: object) -> str:
-    """Render one cell to its TOON text, quoting and escaping when required."""
+    """Render one cell to its TOON text, quoting and escaping when required.
+
+    A map becomes sorted ``key=value`` pairs; values with spaces are quoted.
+    """
     if value is None:
         return "-"
-    text = value.isoformat(sep=" ") if isinstance(value, datetime) else str(value)
+    if isinstance(value, Mapping):
+        text = _map_text(value)
+    elif isinstance(value, datetime):
+        text = value.isoformat(sep=" ")
+    else:
+        text = str(value)
     if _needs_quote(text):
         return f'"{_escape(text)}"'
     return text

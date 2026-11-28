@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from datetime import date
+from datetime import date, datetime
 
 from rich.cells import cell_len
 
 ELLIPSIS = ".."
 DIM_ON = "\x1b[2m"
 DIM_OFF = "\x1b[22m"
+BOLD_ON = "\x1b[1m"
 
 # (lowest SeverityNumber, name, terminal glyph, piped letter)
 SEVERITIES: tuple[tuple[int, str, str, str], ...] = (
@@ -71,6 +72,10 @@ def dim(text: str, terminal: bool) -> str:
     return f"{DIM_ON}{text}{DIM_OFF}" if terminal else text
 
 
+def bold(text: str, terminal: bool) -> str:
+    return f"{BOLD_ON}{text}{DIM_OFF}" if terminal else text
+
+
 def severity_cell(number: int | None, *, terminal: bool, glyphs: bool) -> str:
     """Glyph, letter or word for a ``SeverityNumber``; blank (or ``-`` piped) when unset."""
     level = _severity_level(number)
@@ -102,10 +107,21 @@ def marker_cell(lag_s: int | None, *, terminal: bool) -> str:
     return FUTURE_GLYPH if terminal else FUTURE_ASCII
 
 
-def time_cell(ts: str, *, today: date, short: bool) -> str:
-    """``HH:MM:SS`` when ``short`` and the row is from ``today``; else the full form."""
-    if short and ts[:10] == today.isoformat():
+def time_cell(
+    ts: str, *, today: date, short: bool, now: datetime | None = None, tolerance_s: int = 0
+) -> str:
+    """``HH:MM:SS`` when ``short`` and the row is from ``today`` or within ``tolerance_s`` of ``now``."""
+    if not short:
+        return ts
+    if ts[:10] == today.isoformat():
         return ts[11:19]
+    if now is not None:
+        try:
+            age = (now.replace(tzinfo=None) - datetime.fromisoformat(ts[:19])).total_seconds()
+        except ValueError:
+            return ts
+        if 0 <= age <= tolerance_s:
+            return ts[11:19]
     return ts
 
 

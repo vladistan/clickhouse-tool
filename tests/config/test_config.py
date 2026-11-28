@@ -31,6 +31,22 @@ class TestLoadLayers:
         )
         assert config == AppConfig()
 
+    def test_short_time_tolerance_defaults_to_eight_hours_and_is_configurable(
+        self, tmp_path: Path
+    ) -> None:
+        assert AppConfig().short_time_tolerance_s == 28800
+        user_file = tmp_path / "user.toml"
+        user_file.write_text("short_time_tolerance_s = 3600\n")
+        config = load_layers(project_path=_missing(tmp_path, "p.toml"), user_path=user_file)
+        assert resolve_profile(config).short_time_tolerance_s == 3600
+
+    def test_flow_table_defaults_and_is_set_per_profile(self, tmp_path: Path) -> None:
+        user_file = tmp_path / "user.toml"
+        user_file.write_text('[profiles.lab]\nhost = "h1"\n[profiles.cloud]\nflow_table = "f.t"\n')
+        config = load_layers(project_path=_missing(tmp_path, "p.toml"), user_path=user_file)
+        assert resolve_profile(config, "lab").flow_table == "flowlogs.flow_log"
+        assert resolve_profile(config, "cloud").flow_table == "f.t"
+
     def test_user_level_only(self, tmp_path: Path) -> None:
         user_file = tmp_path / "user.toml"
         user_file.write_text('default_profile = "pilot"\n[profiles.pilot]\nhost = "h1"\n')

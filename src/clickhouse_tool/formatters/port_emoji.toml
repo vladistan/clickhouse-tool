@@ -1,0 +1,97 @@
+# Well-known ports shown as an emoji in the SRC and DST cells of `flows -f table`.
+# Format: <port number> = "<emoji>". Use one or two emoji, each 2 cells wide; other ports show the number.
+# These entries are a starting set. Put your own in ~/.config/clickhouse-tool/tables/port_emoji.toml
+# (or in the directory named by CLICKHOUSE_TOOL_TABLES_DIR); its keys add to or replace the ones here.
+# `--port` and the json/ndjson/toon output still use numbers.
+443 = "📃🔒" # https
+80 = "📃"    # http
+53 = "📇"    # dns
+22 = "👤"    # ssh
+123 = "🕐"   # ntp
+67 = "🎫"    # dhcp server
+68 = "🎫"    # dhcp client
+25 = "📧"    # smtp
+587 = "📧"   # smtp submission
+993 = "📧"   # imaps
+3260 = "📦"  # iscsi
+445 = "📁"   # smb
+3389 = "🪟"  # rdp
+6443 = "🚢"  # kubernetes api
+4317 = "📡"  # otlp grpc
+4318 = "📡"  # otlp http
+5228 = "🔔"  # google push
+5223 = "🔔"  # apple push
+1883 = "💡"  # mqtt
+8883 = "💡"  # mqtt tls
+6666 = "💡"  # smart-home discovery
+6667 = "💡"  # smart-home discovery
+5353 = "🔍"  # mdns
+546 = "🎫"   # dhcpv6 client
+547 = "🎫"   # dhcpv6 server
+4500 = "🔐"  # ipsec nat-t
+3478 = "📞"  # stun
+17500 = "🔄" # file sync lan
+514 = "📜"   # syslog
+2055 = "🌊"  # netflow
+161 = "📊"   # snmp
+137 = "📁"   # netbios
+138 = "📁"   # netbios
+139 = "📁"   # netbios session
+33434 = "🧭" # traceroute probes
+32412 = "🎬" # plex discovery
+32414 = "🎬" # plex discovery
+5432 = "🐘"  # postgres
+27017 = "🍃" # mongodb
+6379 = "⚡"  # redis
+5672 = "🐇"  # rabbitmq
+2181 = "🦓"  # zookeeper
+4222 = "📨"  # nats
+9090 = "📈"  # prometheus
+9093 = "📟"  # alertmanager
+13133 = "💓" # otel health check
+10250 = "🚢" # kubelet
+10251 = "🚢" # kube-scheduler
+8080 = "📃"  # http alt
+8000 = "📃"  # http alt
+3000 = "📃"  # http alt
+8443 = "📃🔒" # https alt
+1433 = "🧮"  # sql server
+9000 = "🟨"  # clickhouse native
+
+# Emoji to the short name `flows -f table` shows in its legend line.
+[names]
+"📃🔒" = "https"
+"📃" = "http"
+"📇" = "dns"
+"👤" = "ssh"
+"🕐" = "ntp"
+"🎫" = "dhcp"
+"📧" = "mail"
+"📦" = "iscsi"
+"📁" = "smb"
+"🪟" = "windows"
+"🚢" = "k8s"
+"📡" = "otlp"
+"🔔" = "push"
+"💡" = "iot"
+"🔍" = "mdns"
+"🔐" = "ipsec"
+"📞" = "stun"
+"🔄" = "sync"
+"📜" = "syslog"
+"🌊" = "netflow"
+"📊" = "snmp"
+"🧭" = "traceroute"
+"🎬" = "plex"
+"🐘" = "postgres"
+"🍃" = "mongodb"
+"⚡" = "redis"
+"🐇" = "rabbitmq"
+"🦓" = "zookeeper"
+"📨" = "nats"
+"📈" = "prometheus"
+"📟" = "alertmanager"
+"💓" = "health"
+
+"🧮" = "sql server"
+"🟨" = "clickhouse"

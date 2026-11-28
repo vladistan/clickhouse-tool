@@ -3,6 +3,7 @@
 import io
 import logging
 import sys
+from collections.abc import Iterator
 
 import pytest
 import structlog
@@ -13,7 +14,7 @@ pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)
-def _reset_structlog():
+def _reset_structlog() -> Iterator[None]:
     yield
     structlog.reset_defaults()
 

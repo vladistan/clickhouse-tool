@@ -11,13 +11,15 @@ import pytest
 
 from clickhouse_tool.core.client.http import translate_http_error
 from clickhouse_tool.core.client.native import translate_native_error
-from clickhouse_tool.core.errors import _CODE_TABLE
+from clickhouse_tool.core.errors import _CODE_TABLE, ClickhouseToolError
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.mark.parametrize("code,expected_type", sorted(_CODE_TABLE.items()))
-def test_native_and_http_agree_on_every_coded_error(code, expected_type) -> None:
+def test_native_and_http_agree_on_every_coded_error(
+    code: int, expected_type: type[ClickhouseToolError]
+) -> None:
     from clickhouse_driver.errors import ServerException
 
     native_exc = ServerException("DB::Exception: boom (version 1.0)", code=code)
@@ -46,7 +48,9 @@ def test_native_recovers_code_from_message_prefix_when_attribute_absent() -> Non
 def test_http_recovers_code_from_message_prefix_when_attribute_absent() -> None:
     from clickhouse_tool.core.errors import SchemaError
 
-    exc = RuntimeError("(UNKNOWN_TABLE) Code: 60. DB::Exception: Table default.missing doesn't exist")
+    exc = RuntimeError(
+        "(UNKNOWN_TABLE) Code: 60. DB::Exception: Table default.missing doesn't exist"
+    )
     result = translate_http_error(exc)
     assert isinstance(result, SchemaError)
 

@@ -1,0 +1,57 @@
+# Example address aliases shown as an emoji in the SRC and DST cells of `flows -f table`.
+# These entries only illustrate the format. Put your own in ~/.config/clickhouse-tool/tables/ip_aliases.toml
+# (or in the directory named by CLICKHOUSE_TOOL_TABLES_DIR); its keys add to or replace the ones here.
+# Run `clickhouse-tool config tables` to see which files were read.
+# [hosts]    "<exact address>" = "<emoji>": the whole address is replaced by the emoji.
+# [cidrs]    "<network/length>" = "<emoji>": any address in the network (IPv4 or IPv6) is replaced
+#            whole by the emoji; the most specific network wins.
+# [networks] "<network/length>" = "<emoji>": like [cidrs], but only the network bits are replaced and
+#            the host part stays: IPv6 shows the last 4 hex digits (...:77aa as 🏢:77aa);
+#            IPv4 198.51.100.9 in 198.51.0.0/16 shows as 🏢100.9. The longest length wins over [cidrs].
+# [prefixes] "<prefix>" = "<emoji>": the prefix, written without its trailing dot, is replaced and
+#            the rest of the address is kept: with "192.0.2" = "🏠", 192.0.2.141 shows as 🏠141.
+# A prefix matches only up to a "." or ":" (192.0.2 does not match 192.0.20.1). The longest
+# prefix wins. Precedence: exact host, then the longest CIDR or network, then prefix.
+# An emoji is one or two code points, each 2 cells wide, without a variation selector, and may be
+# followed by digits. [names] maps each emoji to the short name shown in the legend line.
+# `--src`, `--dst` and the json/ndjson/toon output still use the real addresses.
+[hosts]
+"192.0.2.1" = "🌐"  # gateway, same icon as its vantage point
+"192.0.2.2" = "🔗2"  # switch
+"192.0.2.3" = "🔗3"  # switch
+"192.0.2.10" = "🍏"  # workstation
+"2001:db8::10" = "🍏"  # workstation
+"1.1.1.1" = "🟠"  # Cloudflare public DNS
+"1.0.0.1" = "🟠"  # Cloudflare public DNS
+"8.8.8.8" = "🎨"  # Google public DNS
+"8.8.4.4" = "🎨"  # Google public DNS
+"255.255.255.255" = "📣"  # limited broadcast
+
+[cidrs]
+"224.0.0.0/4" = "👥"  # IPv4 multicast
+"ff00::/8" = "👥"  # IPv6 multicast
+"140.82.112.0/20" = "🐙"  # GitHub
+"198.18.0.0/15" = "🌍"  # partner network (benchmark range)
+"2001:db8:200::/48" = "🌍"  # partner network (documentation range)
+
+[networks]
+"198.51.100.0/24" = "🏢"  # office (documentation range)
+"2001:db8:100::/48" = "🏢"  # office (documentation range)
+"fe80::/10" = "🏠"  # IPv6 link-local
+
+[prefixes]
+"192.0.2" = "🏠"  # local network (documentation range)
+
+# Emoji to the short name `flows -f table` shows in its legend line.
+[names]
+"🌐" = "firewall"
+"🔗" = "switch"
+"🍏" = "workstation"
+"🟠" = "cloudflare"
+"🎨" = "google"
+"🐙" = "github"
+"🌍" = "partner"
+"🏢" = "office"
+"🏠" = "lan"
+"📣" = "broadcast"
+"👥" = "multicast"

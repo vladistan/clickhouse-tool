@@ -7,18 +7,25 @@ wrote the query.
 
 from __future__ import annotations
 
+import re
 import select
 import sys
 
 import typer
 
 from clickhouse_tool.cli import wiring
+from clickhouse_tool.cli.header import HEADER_OPT, show_header
 from clickhouse_tool.cli.runner import run_statement
 from clickhouse_tool.core.errors import ConfigError
 from clickhouse_tool.core.logging import setup_logging
 from clickhouse_tool.core.models import SqlStatement
 from clickhouse_tool.core.timezone import resolve_display_timezone
 from clickhouse_tool.formatters import get_formatter
+
+_CLASHING_ALIASES = frozenset(
+    {"first", "last", "key", "index", "default", "order", "group", "table", "database"}
+)
+_ALIAS = re.compile(r"\bAS\s+[`\"]?(\w+)[`\"]?", re.IGNORECASE)
 
 
 def _stdin_has_data() -> bool:
@@ -47,6 +54,16 @@ def _resolve_sql(sql_argument: str | None) -> str:
     return piped
 
 
+def warn_keyword_aliases(sql: str) -> None:
+    """Warn on stderr about each ``AS <word>`` alias that clashes with a ClickHouse keyword."""
+    seen: set[str] = set()
+    for match in _ALIAS.finditer(sql):
+        word = match.group(1).lower()
+        if word in _CLASHING_ALIASES and word not in seen:
+            seen.add(word)
+            print(f"warning: alias '{word}' may clash with a keyword", file=sys.stderr)
+
+
 def _parse_params(raw_params: list[str]) -> dict[str, str]:
     params: dict[str, str] = {}
     for raw in raw_params:
@@ -66,12 +83,15 @@ def query(
     output_format: str | None = typer.Option(None, "-f", "--format", help="Output format"),
     utc: bool = typer.Option(False, "--utc", help="Render DateTime values in UTC"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable debug logging"),
+    header: bool | None = HEADER_OPT,
 ) -> None:
     """Run a raw SQL statement, bypassing the query builder."""
     setup_logging(verbose)
     sql_text = _resolve_sql(sql)
+    warn_keyword_aliases(sql_text)
     params = _parse_params(param)
     resolved = wiring.load_profile(profile)
+    show_header(resolved, header)
     zone = resolve_display_timezone(utc=utc, configured=resolved.default_timezone)
     statement = SqlStatement(sql=sql_text, params=params, settings={"session_timezone": zone})
     formatter = get_formatter(output_format or resolved.default_format)

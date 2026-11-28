@@ -11,6 +11,7 @@ import sys
 import pytest
 from typer.testing import CliRunner
 
+from clickhouse_tool.cli import wiring
 from clickhouse_tool.cli.main import app
 from clickhouse_tool.core.errors import ConfigError
 
@@ -42,13 +43,12 @@ def test_each_verb_help_exits_zero() -> None:
 def test_typed_error_prints_message_to_stderr_and_exits_with_its_code(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import clickhouse_tool.cli.commands.config as config_module
     import clickhouse_tool.cli.main as main_module
 
     def _boom(_profile: str | None, **_kwargs: object) -> None:
         raise ConfigError("bad profile")
 
-    monkeypatch.setattr(config_module.wiring, "load_profile", _boom)
+    monkeypatch.setattr(wiring, "load_profile", _boom)
     monkeypatch.setattr(sys, "argv", ["clickhouse-tool", "config"])
     with pytest.raises(SystemExit) as exc_info:
         main_module.run()

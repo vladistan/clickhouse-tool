@@ -1,11 +1,9 @@
 """Tests for the one-line log layout formatter."""
 
-# cspell:ignore kubelet ouncer
-
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 from rich.cells import cell_len
@@ -20,8 +18,11 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _COLUMNS = ("ts", "level", "host", "service", "msg", "lag_s", "__sev", "__ns", "__src", "__ctr")
 
 
+_NOW = datetime(2026, 11, 20, 1, 20, tzinfo=UTC)
+
+
 def _today() -> str:
-    return datetime.now().astimezone().strftime("%Y-%m-%d")
+    return _NOW.strftime("%Y-%m-%d")
 
 
 def _rows(*rows: tuple[object, ...]) -> RowSet:
@@ -53,6 +54,7 @@ def _render(rows: RowSet, **overrides: object) -> list[str]:
         "follow": True,
         "tz": "UTC",
         "terminal_width": 120,
+        "clock": lambda: _NOW,
     }
     settings.update(overrides)
     options = LayoutOptions(**settings)  # type: ignore[arg-type]
@@ -80,6 +82,34 @@ def test_non_follow_terminal_uses_the_full_date() -> None:
 def test_a_row_from_another_day_shows_the_full_date_under_follow() -> None:
     (line,) = _render(_rows(_row(ts="2001-01-01 00:00:01")))
     assert "2001-01-01 00:00:01" in line
+
+
+@pytest.mark.parametrize(
+    ("ts", "short"),
+    [
+        ("2026-11-19 22:20:00", True),
+        ("2026-11-19 17:21:00", True),
+        ("2026-11-19 17:19:00", False),
+        ("2026-11-20 00:10:00", True),
+        ("2026-11-21 03:00:00", False),
+    ],
+    ids=["3h-across-midnight", "7h59m", "8h01m", "same-day", "future-day-full"],
+)
+def test_short_time_tolerates_eight_hours_of_lateness(ts: str, short: bool) -> None:
+    (line,) = _render(_rows(_row(ts=ts)))
+    assert (ts[11:] in line) and ((ts in line) is not short)
+
+
+def test_tolerance_does_not_apply_without_follow_or_when_piped() -> None:
+    ts = "2026-11-19 22:20:00"
+    (plain,) = _render(_rows(_row(ts=ts)), follow=False)
+    (piped,) = _render(_rows(_row(ts=ts)), terminal=False)
+    assert ts in plain and ts in piped
+
+
+def test_tolerance_follows_the_display_timezone() -> None:
+    (line,) = _render(_rows(_row(ts="2026-11-20 10:00:00")), tz="Pacific/Auckland")
+    assert "2026-11-20 10:00:00" not in line and "10:00:00" in line
 
 
 def test_full_timestamps_flag_forces_the_date() -> None:
