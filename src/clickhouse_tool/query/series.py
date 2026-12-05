@@ -60,7 +60,7 @@ def _attribute_expr(by: str, source: MetricSource) -> str:
 def build_metric_series(query: SeriesQuery, sources: tuple[MetricSource, ...]) -> SqlStatement:
     """Series count and last sample per attribute value (``by``), or per attribute key (``keys``).
 
-    ``per_host`` adds the host to the grouping. Samples without the attribute are skipped.
+    ``per_host`` adds the host to the grouping. The query skips samples without the attribute.
     """
     if query.keys == (query.by is not None):
         raise ConfigError("give --by ATTRIBUTE or --keys")
@@ -136,8 +136,8 @@ def _step_select(source: MetricSource, which: int, pname: str, query: RateQuery)
 def build_metric_rate(query: RateQuery, sources: tuple[MetricSource, ...]) -> SqlStatement:
     """Window delta and rate of a counter, or the ratio of its delta to ``per``'s, per group.
 
-    A step down is a counter reset: that step and its seconds are dropped. Samples are read
-    over twice the window so the first in-window sample has a step.
+    A step down is a counter reset: the query drops that step and its seconds. It reads
+    twice the window so the first in-window sample has a step.
     """
     sums = tuple(source for source in sources if source.kind == "sum")
     if not sums:

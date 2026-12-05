@@ -100,7 +100,7 @@ def endpoint_cell(
     """``addr:port``, or ``[addr]:port`` for IPv6; a long address is cut in the middle.
 
     A port emoji sits at the right edge, no colon, no brackets. No address gives ``-``;
-    a zero or missing port is omitted. ``seen`` gets every emoji shown.
+    a zero or missing port shows no port. ``seen`` gets every emoji shown.
     """
     if not address:
         return "-"
@@ -151,7 +151,7 @@ def alias_address(text: str) -> str:
     """Exact host, else most specific network, else longest string prefix, as emoji.
 
     A ``[cidrs]`` network replaces the whole address, a ``[networks]`` one only its network
-    bits; ``[cidrs]`` wins a tie. A ``%zone`` suffix is ignored.
+    bits; ``[cidrs]`` wins a tie. Matching ignores a ``%zone`` suffix.
     """
     index = _alias_index()
     bare = text.partition("%")[0]
@@ -302,7 +302,7 @@ def _load_table(
 ) -> dict[str, str]:
     """Key to value from a bundled TOML file, overlaid with the user's file, or one of its tables.
 
-    Without a ``section`` only the top-level strings count, so a ``[names]`` table is skipped.
+    Without a ``section`` only the top-level strings count, which excludes a ``[names]`` table.
     """
     data = read_merged(filename, what, warn=warn)
     if section is not None:

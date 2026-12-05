@@ -1,4 +1,4 @@
-"""Sentry performance spans: one transaction per command, per poll and per fetch.
+"""Sentry performance spans: one root span per command, per poll and per fetch.
 
 Everything is a no-op until :func:`activate` runs, when Sentry starts. Spans
 carry statement shapes with literals replaced by ``?``, never argument values.
@@ -15,6 +15,7 @@ from contextlib import AbstractContextManager
 from typing import Any
 
 import sentry_sdk
+from sentry_sdk.traces import Span
 
 DEFAULT_SLOW_QUERY_S = 2.0
 # A command transaction that stays open (metrics follow) stops adding query spans here.
@@ -66,7 +67,7 @@ _state = _State()
 
 
 def activate(slow_s: float = DEFAULT_SLOW_QUERY_S) -> None:
-    """Turn spans on; called once Sentry is initialized."""
+    """Turn spans on; call it after Sentry starts."""
     _state.active = True
     _state.slow_s = slow_s
 
@@ -84,43 +85,38 @@ def is_active() -> bool:
 
 
 class Trace:
-    """A transaction or span; every method does nothing for the disabled instance."""
+    """A root or child span; every method does nothing for the disabled instance."""
 
     __slots__ = ("_span",)
 
-    def __init__(self, span: Any) -> None:
+    def __init__(self, span: Span | None) -> None:
         self._span = span
 
     def tag(self, key: str, value: object) -> None:
         if self._span is not None:
-            self._span.set_tag(key, str(value))
+            self._span.set_attribute(key, str(value))
 
-    def data(self, key: str, value: object) -> None:
-        if self._span is not None:
-            self._span.set_data(key, value)
-
-    def measure(self, name: str, value: float, unit: str = "none") -> None:
-        if self._span is not None and hasattr(self._span, "set_measurement"):
-            self._span.set_measurement(name, value, unit)
+    def data(self, key: str, value: Any) -> None:
+        if self._span is not None and value is not None:
+            self._span.set_attribute(key, value)
 
     def fail(self) -> None:
         if self._span is not None:
-            self._span.set_status("internal_error")
+            self._span.status = "error"
 
     def status(self, name: str) -> None:
-        if self._span is not None:
-            self._span.set_status(name)
+        """Keep ``name`` as the ``outcome``; only ``internal_error`` marks the span failed."""
+        self.data("outcome", name)
+        if name == "internal_error":
+            self.fail()
 
     def drop(self) -> None:
-        """Finish without sending."""
-        if self._span is not None:
-            self._span.sampled = False
-            self._span.finish()
-            self._span = None
+        """Forget the span without sending it; its finished children still go out."""
+        self._span = None
 
     def finish(self) -> None:
         if self._span is not None:
-            self._span.finish()
+            self._span.end()
             self._span = None
 
     @contextlib.contextmanager
@@ -142,19 +138,22 @@ _OFF = Trace(None)
 _NOOP: AbstractContextManager[Trace] = contextlib.nullcontext(_OFF)
 
 
-def begin(op: str, name: str, **data: object) -> Trace:
-    """Start a transaction without making it current; it carries the command tags."""
+def begin(op: str, name: str, **data: Any) -> Trace:
+    """Start a root span in a new trace, not current; it carries the command tags."""
     if not _state.active:
         return _OFF
-    txn = sentry_sdk.start_transaction(op=op, name=name)
-    for key, value in _state.tags.items():
-        txn.set_tag(key, value)
-    for name_, value_ in data.items():
-        txn.set_data(name_, value_)
-    return Trace(txn)
+    sentry_sdk.new_trace()
+    root = Trace(
+        sentry_sdk.start_span(
+            name=name, attributes={"sentry.op": op, **_state.tags}, parent_span=None, active=False
+        )
+    )
+    for key, value in data.items():
+        root.data(key, value)
+    return root
 
 
-def span(op: str, description: str | None = None, **data: object) -> AbstractContextManager[Trace]:
+def span(op: str, description: str | None = None, **data: Any) -> AbstractContextManager[Trace]:
     """A child of the current span; yields a :class:`Trace` that finishes on exit."""
     if not _state.active:
         return _NOOP
@@ -162,22 +161,27 @@ def span(op: str, description: str | None = None, **data: object) -> AbstractCon
 
 
 @contextlib.contextmanager
-def _span(op: str, description: str | None, data: dict[str, object]) -> Iterator[Trace]:
-    with sentry_sdk.start_span(op=op, description=description) as child:
+def _span(op: str, description: str | None, data: dict[str, Any]) -> Iterator[Trace]:
+    # With no current span the SDK would send this child as a root of its own.
+    if sentry_sdk.get_current_span() is None:
+        yield _OFF
+        return
+    with sentry_sdk.start_span(name=description or op, attributes={"sentry.op": op}) as child:
+        trace = Trace(child)
         for key, value in data.items():
-            child.set_data(key, value)
-        yield Trace(child)
+            trace.data(key, value)
+        yield trace
 
 
 def mark(op: str, **data: object) -> None:
-    """Send a zero-length transaction, e.g. the moment a skip line is printed."""
+    """Send a zero-length root span, e.g. for one skip line."""
     trace = begin(op, f"clickhouse-tool {op}", **data)
     trace.tag(op.rsplit(".", 1)[-1], "true")
     trace.finish()
 
 
 def set_tag(key: str, value: object) -> None:
-    """Add a tag to the command and to every later transaction."""
+    """Add a tag to the command and to every later root span."""
     if not _state.active:
         return
     _state.tags[key] = str(value)
@@ -196,7 +200,7 @@ def _option_value(argv: list[str], names: tuple[str, ...]) -> str | None:
 
 
 def start_command(argv: Iterable[str], commands: frozenset[str]) -> None:
-    """Open the root ``cli.command`` transaction; tags hold command, mode and format only."""
+    """Open the root ``cli.command`` span; tags hold command, mode and format only."""
     if not _state.active:
         return
     args = list(argv)
@@ -222,7 +226,7 @@ def start_command(argv: Iterable[str], commands: frozenset[str]) -> None:
 
 
 def finish_command(status: str = "ok") -> None:
-    """Finish the root transaction; later calls do nothing."""
+    """Finish the command span; later calls do nothing."""
     root, _state.root = _state.root, None
     if root is None:
         return
@@ -234,7 +238,7 @@ def finish_command(status: str = "ok") -> None:
 
 
 def flush(timeout: float = 1.5) -> None:
-    """Wait briefly for queued spans to be sent."""
+    """Wait up to ``timeout`` seconds to send queued spans; no-op while spans are off."""
     if _state.active:
         sentry_sdk.flush(timeout=timeout)
 

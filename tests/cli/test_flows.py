@@ -206,7 +206,7 @@ def test_follow_starts_from_the_server_cursor_and_builds_flow_polls(
     captured: dict[str, object],
 ) -> None:
     result = runner.invoke(
-        app, ["flows", "--follow", "--interval", "5", "--port", "22", "--profile", "pilot"]
+        app, ["flows", "--follow", "--interval", "5", "--port", "22", "--profile", "local"]
     )
 
     assert result.exit_code == 0, result.stdout

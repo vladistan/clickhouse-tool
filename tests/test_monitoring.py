@@ -129,7 +129,7 @@ def test_resolve_dsn_uses_default_when_config_file_is_malformed(
 def test_resolve_dsn_uses_default_when_config_shape_is_invalid(
     config_files: dict[str, Path],
 ) -> None:
-    config_files["user"].write_text('[profiles.pilot]\nport = "not-an-int"\n')
+    config_files["user"].write_text('[profiles.local]\nport = "not-an-int"\n')
 
     assert resolve_dsn() == (_DEFAULT_DSN, "default")
 
@@ -277,7 +277,7 @@ def test_scrub_argv_keeps_commands_and_flag_names_only() -> None:
         "--host",
     ]
     assert scrub_argv(["metrics", "values", "cpu", "-n5"], commands) == ["metrics", "values", "-n"]
-    assert scrub_argv(["--profile", "pilot", "logs", "-ssecret"], commands) == [
+    assert scrub_argv(["--profile", "local", "logs", "-ssecret"], commands) == [
         "--profile",
         "logs",
         "-s",

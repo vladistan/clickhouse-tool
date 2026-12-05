@@ -70,8 +70,8 @@ def fake_client() -> FakeChClient:
 def _sentry_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the suite from reporting to the real Sentry project.
 
-    ``run()`` reports unexpected crashes; tests that provoke one would
-    otherwise send it to the built-in DSN.
+    ``run()`` reports unexpected crashes; without this fixture,
+    a test that provokes one sends it to the built-in DSN.
     """
     monkeypatch.setenv("CLICKHOUSE_TOOL_SENTRY_DSN", "")
 

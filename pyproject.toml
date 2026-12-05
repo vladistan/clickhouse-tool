@@ -18,7 +18,7 @@ dependencies = [
   "pydantic>=2.5.0",
   "rich>=13.0.0",
   "structlog>=24.0",
-  "sentry-sdk>=2.50,<3",
+  "sentry-sdk>=3.0,<4",
   "boto3>=1.34.0"
 ]
 
@@ -34,6 +34,7 @@ all = [
   "clickhouse-tool[http]"
 ]
 dev = [
+  "clickhouse-tool[all]",
   "pytest>=8.0",
   "pytest-cov>=4.0",
   "ruff>=0.8",
@@ -41,13 +42,13 @@ dev = [
   "pre-commit>=4.0"
 ]
 
+[project.scripts]
+clickhouse-tool = "clickhouse_tool.cli.main:run"
+
 [project.urls]
 Homepage = "https://github.com/vladistan/clickhouse-tool"
 Repository = "https://github.com/vladistan/clickhouse-tool"
 Issues = "https://github.com/vladistan/clickhouse-tool/issues"
-
-[project.scripts]
-clickhouse-tool = "clickhouse_tool.cli.main:run"
 
 [tool.coverage.report]
 exclude_lines = [
@@ -112,7 +113,7 @@ addopts = [
 ]
 markers = [
   "unit: marks tests as unit tests (fast, no external dependencies)",
-  "integration: marks tests as integration tests (requires the real ClickHouse pilot)",
+  "integration: marks tests as integration tests (requires a real ClickHouse instance)",
   "slow: marks tests as slow (deselect with '-m \"not slow\"')"
 ]
 filterwarnings = [

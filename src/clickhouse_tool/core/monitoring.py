@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 import sentry_sdk
 from sentry_sdk.integrations.atexit import AtexitIntegration
+from sentry_sdk.integrations.stdlib import StdlibIntegration
 
 from clickhouse_tool.__about__ import __version__
 from clickhouse_tool.core import tracing
@@ -57,7 +58,7 @@ def _config_file_dsn() -> str | None:
 
 
 def resolve_slow_query_s() -> float:
-    """Seconds above which a query span is tagged slow: env, then config, then 2."""
+    """Seconds above which a query span gets the slow tag: env, then config, then 2."""
     raw = os.environ.get(_SLOW_ENV_VAR)
     if raw:
         try:
@@ -129,17 +130,31 @@ def setup_sentry(environment: str | None = None, commands: frozenset[str] = froz
             extra["sys.argv"] = scrub_argv(sys.argv[1:], commands)
         return event
 
+    def before_send_span(span: Any, _hint: dict[str, Any]) -> Any:
+        attributes = span.get("attributes") or {}
+        if "process.command_args" in attributes:
+            attributes["process.command_args"] = scrub_argv(sys.argv[1:], commands)
+        return span
+
     sentry_sdk.init(
         dsn=dsn,
         traces_sample_rate=1.0,
         environment=environment or detect_environment(),
         release=__version__,
         attach_stacktrace=True,
-        send_default_pii=False,
-        # Frame locals and breadcrumbs can hold credentials and SQL text.
-        include_local_variables=False,
+        # Frame locals, breadcrumbs and query data can hold credentials and SQL text.
+        data_collection={
+            "user_info": False,
+            "stack_frame_variables": False,
+            "database_query_data": False,
+            "http_bodies": [],
+        },
         max_breadcrumbs=0,
         before_send=before_send,
+        before_send_span=before_send_span,
+        # Library spans carry raw SQL and URLs; only the scrubbed spans go out.
+        auto_enabling_integrations=False,
+        disabled_integrations=[StdlibIntegration],
         shutdown_timeout=_SHUTDOWN_TIMEOUT_S,
         integrations=[AtexitIntegration(callback=_quiet_shutdown)],
     )

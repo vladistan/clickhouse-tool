@@ -17,6 +17,7 @@ import pytest
 from clickhouse_tool.cli.runner import pace_schedule, run_follow, run_statement
 from clickhouse_tool.core.errors import UnsupportedFilterError
 from clickhouse_tool.core.models import ColumnMeta, RowSet, SqlStatement
+from clickhouse_tool.formatters import get_formatter
 from clickhouse_tool.query.builder import (
     ARRIVAL_CURSOR_COLUMN,
     CURSOR_COLUMN,
@@ -1027,3 +1028,14 @@ def test_static_column_names_win_over_result_metadata(capsys: pytest.CaptureFixt
     statement = SqlStatement(sql="SELECT 1", meta={"column_names": ("shown",)})
     run_statement(client, statement, get_formatter("ndjson"))
     assert capsys.readouterr().out.strip() == '{"shown": 1}'
+
+
+@pytest.mark.parametrize(("name", "note"), [("table", "no rows\n"), ("json", ""), ("toon", "")])
+def test_empty_result_note_goes_to_stderr_for_table_output_only(
+    name: str, note: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    client = FakeChClient({"SELECT 1": make_rowset(["m"], [])})
+
+    run_statement(client, SqlStatement("SELECT 1"), get_formatter(name))
+
+    assert capsys.readouterr().err == note

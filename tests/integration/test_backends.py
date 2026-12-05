@@ -1,9 +1,9 @@
-"""Live integration harness: both backends against the real pilot.
+"""Live integration harness: both backends against a real server.
 
 Run with: ``uv run pytest -m integration``
 
 Assertions check shape and invariants only -- never exact row counts or
-message content, since the pilot is live data with a TTL change coming.
+message content, since the data is live.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ def test_native_ping_execute_stream_close(native_client: ChClient) -> None:
     assert rowset.row_count >= 1
     assert rowset.columns[0].name == "one"
 
-    rows = list(native_client.stream(SqlStatement(sql="SELECT number FROM system.numbers LIMIT 5")))
+    rows = list(native_client.stream(SqlStatement(sql="SELECT number FROM numbers(5)")))
     assert len(rows) == 5
 
 
@@ -37,7 +37,7 @@ def test_http_ping_execute_stream_close(http_client: ChClient) -> None:
     assert rowset.row_count >= 1
     assert rowset.columns[0].name == "one"
 
-    rows = list(http_client.stream(SqlStatement(sql="SELECT number FROM system.numbers LIMIT 5")))
+    rows = list(http_client.stream(SqlStatement(sql="SELECT number FROM numbers(5)")))
     assert len(rows) == 5
 
 
@@ -45,7 +45,7 @@ def test_first_row_observable_before_native_stream_completes(native_client: ChCl
     # Both adapters return generators; the test closes one to prove early abandonment is safe.
     stream = cast(
         "Generator[tuple[object, ...], None, None]",
-        native_client.stream(SqlStatement(sql="SELECT number FROM system.numbers LIMIT 1000000")),
+        native_client.stream(SqlStatement(sql="SELECT number FROM numbers(1000000)")),
     )
     first = next(stream)
     assert isinstance(first, tuple)
@@ -55,7 +55,7 @@ def test_first_row_observable_before_native_stream_completes(native_client: ChCl
 def test_first_row_observable_before_http_stream_completes(http_client: ChClient) -> None:
     stream = cast(
         "Generator[tuple[object, ...], None, None]",
-        http_client.stream(SqlStatement(sql="SELECT number FROM system.numbers LIMIT 1000000")),
+        http_client.stream(SqlStatement(sql="SELECT number FROM numbers(1000000)")),
     )
     first = next(stream)
     assert isinstance(first, tuple)

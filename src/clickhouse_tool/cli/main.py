@@ -12,6 +12,7 @@ import traceback
 
 import typer
 
+from clickhouse_tool.__about__ import __version__
 from clickhouse_tool.cli.commands import (
     attributes,
     cloudtrail,
@@ -36,10 +37,31 @@ from clickhouse_tool.core.monitoring import report_crash, setup_sentry
 # Frees the single-letter flag from typer's default help binding so a verb
 # can use it for --host instead.
 app = typer.Typer(
-    help="clickhouse-tool -- query and administer the OTel ClickHouse pilot.",
+    help="clickhouse-tool -- query and administer the OTel ClickHouse store.",
     context_settings={"help_option_names": ["--help"]},
     no_args_is_help=True,
 )
+
+
+def _print_version(value: bool) -> None:
+    if value:
+        typer.echo(f"clickhouse-tool {__version__}")
+        raise typer.Exit(int(ExitCode.SUCCESS))
+
+
+@app.callback()
+def _global_options(
+    version: bool = typer.Option(
+        False,
+        "--version",
+        callback=_print_version,
+        is_eager=True,
+        help="Show the version and exit",
+    ),
+) -> None:
+    # No docstring: it would replace the app help text.
+    pass
+
 
 app.command("logs")(logs.logs)
 app.add_typer(flows.app, name="flows")

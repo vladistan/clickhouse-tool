@@ -1,15 +1,37 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 - 2026-12-04
+
+### Added
+
+- `--version` prints the tool version.
+- `--buffer-rows N` for `flows --replay` and `logs --replay` (default 100000): the buffer capacity with `--slowdown aR`. At 75% of it the oldest half drops, with one marker line.
+- Profile keys `log_fetch_slice`, `log_buffer`, `log_buffer_rows`, `log_max_lag` and the same four with `flow_` set the matching replay options. A flag wins over the key, the key over the built-in value.
+- Table output with no result rows prints `no rows` to stderr. Follow and replay modes and the machine formats print no note.
+
+### Fixed
+
+- `--host` with a short name such as `web1` also matches `web1.<domain>`. A name with a dot still matches exactly.
+- `cloudtrail` also reads rows whose `log.source` is `cloudtrail`, not only `aws.cloudtrail`.
+
+### Changed
+
+- `--slowdown aR` prints every row in order, at most `R` a second, and drops rows only in blocks: at 75% of `--buffer-rows`, or past `--max-lag`. It no longer drops rows over the rate, samples bursts or jumps over a window after a fetch outage.
+- `--max-lag` is off by default with `--slowdown aR`. With `aR` it drops the oldest half of the buffer in place of a jump to current data.
+- The tool requires `sentry-sdk` 3.x. Sentry receives streamed spans in place of transactions. Spans from database and HTTP libraries are off.
+- The `dev` extra installs both ClickHouse drivers, so `.[dev]` is enough to run the unit tests.
+- Examples and help text no longer name a specific ClickHouse instance.
+
+### Removed
+
+- `--skip-note-every`. Each block of skipped rows prints its own marker.
+
+## 0.3.0 - 2026-11-28
 
 ### Added
 
 - Profile keys `log_delay`, `log_interval` and `log_slowdown` set the defaults of `logs --replay` (`--delay`, `--interval`, `--slowdown`). A flag wins over the key, the key over the built-in value.
 - Profile key `flow_slowdown` sets the default of `flows --replay --slowdown`, with the same grammar. A flag wins over the key, the key over the built-in value.
-
-## 0.3.0 - 2026-11-28
-
-### Added
 
 - Lookup tables in the user's config dir: `~/.config/clickhouse-tool/tables/` (or `CLICKHOUSE_TOOL_TABLES_DIR`) holds `ip_aliases.toml`, `vantage_points.toml`, `port_emoji.toml` and `account_names.toml`. They are merged over the bundled files per section, so user keys replace or add to the bundled ones. A malformed user file or an invalid emoji is a config error naming the file and key. `clickhouse-tool config tables` lists the files read.
 - Profile key `store_label`: shown after the profile name in the header, as `name (label)`.

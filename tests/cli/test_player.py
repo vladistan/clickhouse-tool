@@ -13,7 +13,6 @@ import pytest
 import clickhouse_tool.cli.player as player_module
 from clickhouse_tool.cli.player import (
     LAG_LINE_S,
-    PURGE_KEEP,
     Buffer,
     Fetcher,
     Item,
@@ -27,7 +26,6 @@ from clickhouse_tool.cli.replay import (
     ReplayClock,
     Slowdown,
     check_max_lag,
-    check_skip_note_every,
 )
 from clickhouse_tool.core.errors import ConfigError, ConnectionFailed
 from clickhouse_tool.core.models import ColumnMeta, RowSet, SqlStatement
@@ -119,7 +117,6 @@ def _player(
     recorder: _Recorder | None = None,
     delay_s: int = 1500,
     marker: list[str] | None = None,
-    skip_every: float = 15.0,
     max_lag: float = 0.0,
 ) -> Player:
     return Player(
@@ -131,7 +128,6 @@ def _player(
         marker=(marker if marker is not None else []).append,
         now=fake.now,
         sleep=fake.sleep,
-        skip_every=skip_every,
         max_lag=max_lag,
     )
 
@@ -180,20 +176,27 @@ def test_the_first_row_plays_at_once_even_when_it_is_late_in_the_window() -> Non
     assert recorder.times == [0.0, 16.0]
 
 
-def test_adaptive_never_shows_more_than_r_rows_a_second_and_skips_the_rest_of_a_dense_second() -> (
-    None
-):
+def test_adaptive_prints_every_row_of_a_dense_second_in_order_at_r_rows_a_second() -> None:
     fake = _Time()
     recorder = _Recorder(fake)
+    buffer = _buffer(_items({0: 200}), purge=True)
 
-    _play_all(
-        _player(_buffer(_items({0: 200})), fake, Slowdown(adaptive=True, value=5.0), recorder), fake
-    )
+    _play_all(_player(buffer, fake, Slowdown(adaptive=True, value=5.0), recorder), fake)
 
-    gaps = [b - a for a, b in zip(recorder.times, recorder.times[1:], strict=False)]
-    assert min(gaps) >= 0.2 - 1e-9
-    assert recorder.times[-1] <= 1.0
-    assert len(recorder.times) <= 6
+    assert [msg for _, msg in recorder.shown] == [f"m{n}" for n in range(200)]
+    assert [b - a for a, b in pairwise(recorder.times)] == pytest.approx([0.2] * 199, abs=1e-5)
+    assert buffer.skipped == 0
+
+
+def test_adaptive_never_prints_a_row_before_the_delayed_clock_reaches_it() -> None:
+    fake = _Time()
+    recorder = _Recorder(fake)
+    buffer = _buffer(_items({4: 1}, base=_NOW - 60))
+    player = _player(buffer, fake, Slowdown(adaptive=True, value=5.0), recorder, delay_s=60)
+
+    _play_all(player, fake)
+
+    assert recorder.times == pytest.approx([4.0])
 
 
 def test_adaptive_never_shows_a_sparse_row_later_than_its_time() -> None:
@@ -202,7 +205,7 @@ def test_adaptive_never_shows_a_sparse_row_later_than_its_time() -> None:
 
     _play_all(
         _player(
-            _buffer(_items({0: 3, 5: 1, 10: 1})),
+            _buffer(_items({0: 3, 5: 1, 10: 1}, base=_NOW - 1500)),
             fake,
             Slowdown(adaptive=True, value=5.0),
             recorder,
@@ -220,31 +223,38 @@ def _numbered(count: int, first: int = 0) -> list[Item]:
     return [Item(float(first + i), _COLS, (f"m{first + i}",)) for i in range(count)]
 
 
-def test_a_purge_drops_the_oldest_due_rows_down_to_a_thousand_and_notes_the_span() -> None:
-    buffer = Buffer(purge=True, tz="UTC")
-    buffer.playing = 1e9
-
-    buffer.add(_numbered(_CAP))
-    assert (len(buffer), buffer.skipped) == (_CAP, 0)
-    buffer.add(_numbered(100, _CAP))
-
-    assert (len(buffer), buffer.skipped) == (PURGE_KEEP, 2100)
-    head = buffer.pop()
-    assert head is not None
-    assert head.notes == ["[2100 rows skipped, 00:00:00 to 00:34:59]"]
-    assert head.row == ("m2100",)
+def _small(capacity: int = 1000) -> Buffer:
+    return Buffer(purge=True, tz="UTC", capacity=capacity)
 
 
-def test_a_second_purge_before_the_note_is_shown_keeps_both_notes() -> None:
-    buffer = Buffer(purge=True, tz="UTC")
-    buffer.playing = 1e9
-    buffer.add(_numbered(_CAP + 1))
-    buffer.add(_numbered(2500, _CAP + 1))
+def test_a_buffer_at_three_quarters_drops_its_oldest_half_with_one_marker() -> None:
+    buffer = _small()
 
-    head = buffer.pop()
-    assert head is not None
-    assert len(head.notes) == 2
-    assert buffer.skipped == 2001 + 2500
+    buffer.add(_numbered(749))
+    assert (len(buffer), buffer.skipped, buffer.notes) == (749, 0, [])
+    buffer.add(_numbered(1, 749))
+
+    assert (len(buffer), buffer.skipped) == (375, 375)
+    assert buffer.notes == ["[375 rows skipped, 00:00:00 to 00:06:14: buffer 75% full]"]
+    assert buffer.pop().row == ("m375",)  # type: ignore[union-attr]
+
+
+def test_one_oversized_add_halves_until_below_the_mark_with_one_marker() -> None:
+    buffer = _small()
+
+    buffer.add(_numbered(5000))
+
+    assert len(buffer) < 750
+    assert len(buffer) + buffer.skipped == 5000
+    assert len(buffer.notes) == 1
+
+
+def test_every_drop_has_its_own_marker() -> None:
+    buffer = _small()
+    buffer.add(_numbered(750))
+    buffer.add(_numbered(375, 750))
+
+    assert len(buffer.notes) == 2
 
 
 def test_a_fixed_buffer_takes_rows_up_to_the_cap_and_hands_back_the_rest() -> None:
@@ -255,41 +265,34 @@ def test_a_fixed_buffer_takes_rows_up_to_the_cap_and_hands_back_the_rest() -> No
     assert (len(buffer), len(rest), buffer.skipped) == (_CAP, 5, 0)
 
 
-def test_the_player_prints_a_purge_note_before_the_row_it_precedes() -> None:
+def test_the_player_prints_the_marker_before_the_first_kept_row() -> None:
     fake = _Time()
-    marks: list[str] = []
-    buffer = Buffer(purge=True, tz="UTC")
-    buffer.playing = 1e9
-    buffer.add([Item(0.0, _COLS, (f"m{n}",)) for n in range(_CAP + 1)])
-    recorder = _Recorder(fake)
+    order: list[str] = []
 
-    player = _player(buffer, fake, Slowdown(adaptive=True, value=1000.0), recorder, marker=marks)
+    class Ordered(_Recorder):
+        def format(self, rows: RowSet) -> list[str]:
+            order.append(str(rows.rows[0][0]))
+            return []
+
+    buffer = _small()
+    buffer.add(_numbered(750))
+    player = _player(buffer, fake, Slowdown(adaptive=True, value=5.0), Ordered(fake), marker=order)
     player.step()
 
-    assert "[2001 rows skipped, 00:00:00 to 00:00:00]" in marks
-    assert recorder.shown[0][1] == "m2001"
+    assert order[0].startswith("[375 rows skipped")
+    assert order[1] == "m375"
 
 
-def test_a_purge_never_drops_a_row_that_is_not_yet_due() -> None:
-    buffer = Buffer(purge=True, tz="UTC")
-    buffer.playing = 1000.0
+def test_flush_prints_a_pending_marker() -> None:
+    marks: list[str] = []
+    buffer = _small()
+    buffer.add(_numbered(750))
+    player = _player(buffer, _Time(), Slowdown(adaptive=True, value=5.0), marker=marks)
 
-    buffer.add(_numbered(_CAP + 500))
+    player.flush_skip()
 
-    stamps = []
-    while (item := buffer.pop()) is not None:
-        stamps.append(item.stamp)
-    assert len(stamps) == _CAP + 500 - 1001
-    assert min(stamps) == 1001.0
-    assert stamps[-1] == _CAP + 499.0
-
-
-def test_a_purge_with_nothing_due_keeps_every_row() -> None:
-    buffer = Buffer(purge=True, tz="UTC")
-
-    buffer.add(_numbered(_CAP + 500))
-
-    assert (len(buffer), buffer.skipped) == (_CAP + 500, 0)
+    assert len(marks) == 1
+    assert len(buffer) == 375
 
 
 def test_a_table_on_a_terminal_gets_the_skip_line_in_the_stream(
@@ -461,11 +464,12 @@ def _simulate(
     delay_s: int = 1800,
     interval: float = 10.0,
     slice_s: float = 2.0,
+    capacity: int = 100_000,
 ) -> tuple[_Client, Buffer, Fetcher, Player, _Recorder, int]:
     fake = _Time()
     client = _Client(rate)
     clock = ReplayClock(_NOW, delay_s, wall=fake.wall)
-    buffer = Buffer(purge=slowdown.adaptive, tz="UTC")
+    buffer = Buffer(purge=slowdown.adaptive, tz="UTC", capacity=capacity)
     pace = 1.0 if slowdown.adaptive else slowdown.value
     fetcher = Fetcher(
         client,
@@ -534,17 +538,26 @@ def test_fixed_backpressure_resumes_once_the_player_has_drained_the_buffer(
     assert _consecutive([name for _, name in recorder.shown])
 
 
-def test_adaptive_keeps_fetching_and_purges_instead_of_pausing() -> None:
+def test_adaptive_keeps_fetching_and_accounts_for_every_row() -> None:
     client, buffer, fetcher, player, recorder, peak = _simulate(
-        1000, Slowdown(adaptive=True, value=5.0), 60
+        1000, Slowdown(adaptive=True, value=5.0), 60, capacity=30_000
     )
 
-    assert peak <= _CAP + 5 * 1000
+    assert peak < 22_500
     assert buffer.skipped > 0
     assert (
         len(recorder.shown) + buffer.skipped + _unplayed(fetcher, buffer, player) == client.served
     )
-    assert len(recorder.shown) <= 5 * 60 + 1
+    assert len(recorder.shown) == pytest.approx(5 * 60, abs=5)
+    assert fetcher._start >= _NOW - 1800 + 59
+
+
+def test_adaptive_under_the_rate_loses_nothing_and_stays_in_order() -> None:
+    _c, buffer, _f, _p, recorder, _ = _simulate(3, Slowdown(adaptive=True, value=5.0), 120)
+
+    assert buffer.skipped == 0
+    assert _consecutive([name for _, name in recorder.shown])
+    assert len(recorder.shown) >= 3 * 115
 
 
 def test_windows_tile_and_are_never_narrower_than_five_seconds() -> None:
@@ -657,7 +670,7 @@ def test_ctrl_c_prints_the_notice_first_closes_the_client_and_leaves_no_noise(
 
 
 class _Blocked:
-    """A client whose query hangs until the client is closed, like a dead connection."""
+    """A client whose query hangs until ``close``, like a dead connection."""
 
     def __init__(self) -> None:
         self.release = threading.Event()
@@ -718,10 +731,6 @@ def test_a_failed_query_reaches_the_main_thread() -> None:
 def test_the_total_of_skipped_rows_goes_to_stderr_at_exit(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(player_module, "BUFFER_CAP", 30)
-    monkeypatch.setattr(player_module, "PURGE_KEEP", 10)
-    monkeypatch.setattr(player_module, "LOOKAHEAD_TARGET_S", 1.0)
-    monkeypatch.setattr(player_module, "LOOKAHEAD_MAX_S", 2.0)
     client = _Client(100)
     recorder = _Limited(5, _Stop())
 
@@ -732,6 +741,7 @@ def test_the_total_of_skipped_rows_goes_to_stderr_at_exit(
             formatter=recorder,  # type: ignore[arg-type]
             clock=ReplayClock(_NOW, 1800),
             slowdown=Slowdown(adaptive=True, value=20.0),
+            buffer_rows=100,
             interval=5.0,
             tz="UTC",
             table=False,
@@ -760,96 +770,7 @@ def test_no_total_is_printed_when_nothing_was_skipped(capsys: pytest.CaptureFixt
     assert "replay skipped" not in capsys.readouterr().err
 
 
-# -- aggregated skip notes -------------------------------------------------------------------
-
-
-def _dense_run(skip_every: float, seconds: int) -> tuple[list[str], Buffer]:
-    fake, notes = _Time(), []
-    buffer = _buffer(_items(dict.fromkeys(range(seconds), 200)), purge=True)
-    player = _player(
-        buffer, fake, Slowdown(adaptive=True, value=5.0), marker=notes, skip_every=skip_every
-    )
-    _play_all(player, fake)
-    player.flush_skip()
-    return notes, buffer
-
-
-def _noted(notes: list[str]) -> int:
-    return sum(int(n.split(" rows")[0].lstrip("[")) for n in notes)
-
-
-def test_many_skips_inside_the_window_make_one_note_with_the_summed_count() -> None:
-    notes, buffer = _dense_run(15.0, 10)
-
-    assert len(notes) == 1
-    assert _noted(notes) == buffer.skipped > 1000
-    assert notes[0].startswith(f"[{buffer.skipped} rows skipped, 00:00:00 to 00:00:")
-    assert notes[0].endswith(", in the last 15 s]")
-
-
-def test_a_long_run_notes_once_per_window_and_every_skip_is_counted() -> None:
-    notes, buffer = _dense_run(15.0, 50)
-
-    assert 3 <= len(notes) <= 4
-    assert _noted(notes) == buffer.skipped
-
-
-def test_skip_note_every_zero_prints_no_inline_note() -> None:
-    notes, buffer = _dense_run(0.0, 20)
-
-    assert notes == []
-    assert buffer.skipped > 0
-
-
-@pytest.mark.parametrize("seconds", [0.5, -1.0])
-def test_a_skip_note_window_under_one_second_is_rejected(seconds: float) -> None:
-    with pytest.raises(ConfigError, match="--skip-note-every"):
-        check_skip_note_every(seconds)
-
-
-@pytest.mark.parametrize("seconds", [0.0, 1.0, 15.0])
-def test_a_skip_note_window_of_zero_or_one_second_and_more_is_accepted(seconds: float) -> None:
-    check_skip_note_every(seconds)
-
-
 # -- bursty arrivals (logs by InsertedAt) -----------------------------------------------------
-
-
-def test_a_burst_spreads_over_the_quiet_gap_that_a_capped_rate_needs() -> None:
-    items = [Item(float(s), _COLS, (f"m{n}",)) for n, s in enumerate([0] * 30 + [10])]
-
-    _spread(items, rate=5.0)
-
-    assert items[0].stamp == 0.0
-    assert items[29].stamp == pytest.approx(29 * 6 / 30)
-    assert items[30].stamp == 10.0
-
-
-def test_a_burst_never_spreads_past_the_next_stamp_or_the_window_end() -> None:
-    items = [Item(float(s), _COLS, (f"m{n}",)) for n, s in enumerate([0] * 100 + [3] * 100)]
-
-    _spread(items, rate=5.0, until=8.0)
-
-    assert max(i.stamp for i in items[:100]) < 3.0
-    assert max(i.stamp for i in items[100:]) < 8.0
-
-
-def test_a_sparse_row_keeps_its_second_under_a_rate() -> None:
-    items = [Item(0.0, _COLS, ("a",)), Item(10.0, _COLS, ("b",))]
-
-    _spread(items, rate=5.0, until=20.0)
-
-    assert [i.stamp for i in items] == [0.0, 10.0]
-
-
-def test_sampling_puts_rows_from_across_the_burst_first() -> None:
-    items = [Item(0.0, _COLS, (f"m{n}",)) for n in range(64)]
-
-    _spread(items, sample=True)
-
-    first = [int(i.row[0][1:]) for i in items[:4]]  # type: ignore[index]
-    assert first == [0, 32, 16, 48]
-    assert sorted(int(i.row[0][1:]) for i in items) == list(range(64))  # type: ignore[index]
 
 
 class _BurstClient:
@@ -873,19 +794,18 @@ class _BurstClient:
         pass
 
 
-def test_bursty_logs_at_a_cap_print_steadily_and_sample_each_burst() -> None:
+def test_bursty_logs_print_every_row_in_order_without_a_gap() -> None:
     fake = _Time()
     clock = ReplayClock(_NOW, 60, wall=fake.wall)
     slowdown = Slowdown(adaptive=True, value=5.0)
     buffer = Buffer(purge=True, tz="UTC")
     fetcher = Fetcher(
-        _BurstClient(1500, 10),  # type: ignore[arg-type]
+        _BurstClient(40, 10),  # type: ignore[arg-type]
         _Source(fake.now),
         buffer,
         clock=clock,
         window_s=10.0,
         slice_s=5.0,
-        rate=slowdown.value,
     )
     recorder = _Recorder(fake)
     player = _player(buffer, fake, slowdown, recorder, delay_s=60)
@@ -896,32 +816,10 @@ def test_bursty_logs_at_a_cap_print_steadily_and_sample_each_burst() -> None:
         player.step()
         fake.elapsed += 0.1
 
-    times = [at for at, _ in recorder.shown]
-    gaps = [b - a for a, b in pairwise(times)]
-    assert len(times) > 550
-    assert max(gaps) < 1.5
-    indexes = {int(msg.split(":")[1]) for _, msg in recorder.shown}
-    assert max(indexes) > 1000
-    assert buffer.skipped > 0
-
-
-def test_the_newest_burst_waits_for_the_next_slice_before_it_is_queued() -> None:
-    fake = _Time()
-    buffer = Buffer(purge=True, tz="UTC")
-    fetcher = Fetcher(
-        _BurstClient(100, 10),  # type: ignore[arg-type]
-        _Source(fake.now),
-        buffer,
-        clock=ReplayClock(_NOW, 60, wall=fake.wall),
-        window_s=10.0,
-        slice_s=5.0,
-        rate=5.0,
-    )
-    fake.elapsed = 10.0
-    fetcher.step()
-
-    assert len(buffer) == 0
-    assert len(fetcher._tail) == 100
+    names = [msg for _, msg in recorder.shown]
+    assert names[:80] == [f"{s}:{k}" for s in (_NOW - 58, _NOW - 48) for k in range(40)]
+    assert max(b - a for a, b in pairwise(recorder.times)) < 2.5
+    assert buffer.skipped == 0
 
 
 # -- reset after an outage ---------------------------------------------------------------------
@@ -942,8 +840,7 @@ def _outage_run(
         window_s=10.0,
         slice_s=5.0,
         pace=1.0 if slowdown.adaptive else slowdown.value,
-        rate=slowdown.value if slowdown.adaptive else None,
-        max_lag=max_lag,
+        max_lag=0.0 if slowdown.adaptive else max_lag,
     )
     recorder = _Recorder(fake)
     player = _player(
@@ -967,52 +864,54 @@ def _outage_run(
     return fake, buffer, recorder, notes, fetcher
 
 
-def test_an_adaptive_replay_after_a_two_hour_outage_resets_and_shows_current_rows(
+def test_an_adaptive_replay_reads_an_outage_window_instead_of_jumping(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    fake, _buffer, recorder, notes, _fetcher = _outage_run(Slowdown(adaptive=True, value=5.0), 120)
+    fake, buffer, recorder, notes, fetcher = _outage_run(Slowdown(adaptive=True, value=5.0), 120)
 
-    err = capsys.readouterr().err
-    assert err.count("[fetch resumed after 2h") == 1
-    assert "not fetched]" in err
-    current = _NOW + fake.elapsed - 60
-    shown = [int(msg[1:]) // 50 for _, msg in recorder.shown]
-    assert min(shown) > current - 120
-    first = recorder.shown[0][0]
-    window = [at for at, _ in recorder.shown if at < first + 10]
-    assert len(window) >= 40
-    assert [n for n in notes if "replay reset" in n] == []
+    assert "not fetched" not in capsys.readouterr().err
+    assert fetcher._start >= _NOW + fake.elapsed - 70
+    assert recorder.shown
+    assert buffer.skipped > 0
+    assert notes and all("rows skipped" in note for note in notes)
 
 
-def test_stale_rows_behind_the_clock_trigger_one_reset_note_and_the_rest_flows() -> None:
-    fake, notes = _Time(), []
-    slowdown = Slowdown(adaptive=True, value=5.0)
-    stale = _items(dict.fromkeys(range(0, 300), 20), base=_NOW - 7200)
-    current = _items(dict.fromkeys(range(0, 60), 20), base=_NOW - 60 + 5)
-    for item in current:
-        item.row = (f"c{item.row[0]}",)
+def test_max_lag_halves_an_old_backlog_in_one_block() -> None:
+    marks: list[str] = []
+    stale = _items({0: 600}, base=_NOW - 7200)
+    current = _items(dict.fromkeys(range(10), 1), base=_NOW - 70)
     buffer = _buffer([*stale, *current], purge=True)
-    buffer.covered = float(_NOW)
-    recorder = _Recorder(fake)
-    player = _player(buffer, fake, slowdown, recorder, delay_s=60, marker=notes, max_lag=120)
-    player.step()
-    fake.elapsed += 1
-    while fake.elapsed < 20:
-        player.step()
-        fake.elapsed += 0.1
+    player = _player(
+        buffer,
+        _Time(),
+        Slowdown(adaptive=True, value=5.0),
+        delay_s=60,
+        marker=marks,
+        max_lag=120,
+    )
 
-    resets = [n for n in notes if n.startswith("[replay reset: jumped 1h59m")]
-    assert len(resets) == 1
-    assert resets[0].endswith("5999 rows dropped]")
-    assert len(recorder.shown) >= 80
-    assert all(msg.startswith("cm") for _, msg in recorder.shown[1:])
+    player.step()
+    player.step()
+
+    assert len(marks) == 1
+    assert marks[0].startswith("[600 rows skipped") or marks[0].endswith("over --max-lag]")
+    assert buffer.peek_stamp() >= _NOW - 180  # type: ignore[operator]
+
+
+def test_max_lag_drops_half_and_leaves_rows_within_the_limit() -> None:
+    buffer = _buffer(_items(dict.fromkeys(range(100), 1)), purge=True)
+
+    buffer.expire(10.0)
+
+    assert (len(buffer), buffer.skipped) == (50, 50)
+    buffer.expire(10.0)
+    assert (len(buffer), len(buffer.notes)) == (50, 1)
 
 
 def test_a_replay_with_max_lag_off_keeps_playing_the_old_rows() -> None:
     fake, notes = _Time(), []
     stale = _items(dict.fromkeys(range(0, 300), 20), base=_NOW - 7200)
     buffer = _buffer(stale, purge=True)
-    buffer.covered = float(_NOW)
     player = _player(
         buffer, fake, Slowdown(adaptive=True, value=5.0), delay_s=60, marker=notes, max_lag=0.0
     )
@@ -1020,7 +919,8 @@ def test_a_replay_with_max_lag_off_keeps_playing_the_old_rows() -> None:
         player.step()
         fake.elapsed += 0.1
 
-    assert not any("replay reset" in n for n in notes)
+    assert notes == []
+    assert buffer.skipped == 0
 
 
 def test_a_fixed_slowdown_keeps_every_row_without_max_lag() -> None:

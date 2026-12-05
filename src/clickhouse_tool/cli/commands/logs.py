@@ -19,19 +19,20 @@ from clickhouse_tool.cli.header import (
 )
 from clickhouse_tool.cli.player import (
     DEFAULT_BUFFER_S,
-    DEFAULT_SKIP_NOTE_S,
     DEFAULT_SLICE_S,
     run_replay,
 )
 from clickhouse_tool.cli.replay import (
+    DEFAULT_BUFFER_ROWS,
     LogsReplay,
     ReplayClock,
     Slowdown,
     announce_replay,
     check_buffer,
+    check_buffer_rows,
+    check_fetch_slice,
     check_max_lag,
     check_reconnect_cap,
-    check_skip_note_every,
     parse_slowdown,
 )
 from clickhouse_tool.cli.runner import run_follow, run_statement
@@ -63,7 +64,9 @@ DEFAULT_SLOWDOWN_BACK = "5m"
 
 def logs(
     profile: str | None = typer.Option(None, "--profile", help="Named connection profile"),
-    host: str | None = typer.Option(None, "--host", "-h", help="Filter by host name"),
+    host: str | None = typer.Option(
+        None, "--host", "-h", help="Filter by host name; a short name matches any domain"
+    ),
     service: list[str] | None = typer.Option(
         None, "--service", help="Filter by service name; repeatable, comma list, * wildcard"
     ),
@@ -113,7 +116,7 @@ def logs(
         None,
         "--slowdown",
         help="N or 1/N (N >= 1) plays at 1/N speed and falls behind real time; aR (R > 0, e.g. a5) "
-        "keeps pace with real time and shows at most R rows a second; alone it implies --replay; "
+        "prints rows in order, at most R a second, --delay or more behind real time; alone it implies --replay; "
         "with --replay the profile key log_slowdown sets the default",
     ),
     utc: bool = typer.Option(False, "--utc", help="Show timestamps in UTC instead of local time"),
@@ -123,26 +126,31 @@ def logs(
         help="Seconds between --follow polls; with --replay the fetch window, 5 or more "
         f"(default {_DEFAULT_INTERVAL:g}; with --replay the profile key log_interval overrides it)",
     ),
-    fetch_slice: int = typer.Option(
-        DEFAULT_SLICE_S,
+    fetch_slice: int | None = typer.Option(
+        None,
         "--fetch-slice",
-        help="With --replay: longest span of one fetch in seconds, 1 or more, never above --interval",
+        help="With --replay: longest span of one fetch in seconds, 1 or more, never above --interval "
+        f"(default {DEFAULT_SLICE_S}; profile key log_fetch_slice)",
     ),
-    skip_note_every: float = typer.Option(
-        DEFAULT_SKIP_NOTE_S,
-        "--skip-note-every",
-        help="With --slowdown aR: seconds one [N rows skipped] note covers, 1 or more; 0 prints none",
-    ),
-    buffer: float = typer.Option(
-        DEFAULT_BUFFER_S,
+    buffer: float | None = typer.Option(
+        None,
         "--buffer",
-        help="With --replay: seconds of display time the fetcher keeps buffered ahead, 5 or more",
+        help="With --replay: seconds fetched ahead of the display, 5 or more; with --slowdown aR "
+        "ahead of now minus --delay, up to a quarter of --buffer-rows "
+        f"(default {DEFAULT_BUFFER_S:g}; profile key log_buffer)",
+    ),
+    buffer_rows: int | None = typer.Option(
+        None,
+        "--buffer-rows",
+        help=f"With --slowdown aR: buffer capacity in rows, 100 or more (default {DEFAULT_BUFFER_ROWS}; "
+        "profile key log_buffer_rows). At 75% the oldest half drops",
     ),
     max_lag: float | None = typer.Option(
         None,
         "--max-lag",
-        help="With --replay: lag in seconds past which playback jumps to current data and "
-        "drops the backlog; default 120 with --slowdown aR, off otherwise; 0 never jumps",
+        help="With --replay: lag in seconds behind now minus --delay; off by default, 0 is off "
+        "(profile key log_max_lag). aR drops the oldest half of the buffer; "
+        "other speeds jump to current data",
     ),
     reconnect_cap: float = typer.Option(
         RECONNECT_CAP_S,
@@ -179,6 +187,15 @@ def logs(
     resolved = wiring.load_profile(profile)
     if replay and slowdown is None and resolved.log_slowdown is not None:
         factor = parse_slowdown(resolved.log_slowdown)
+    if replay:
+        if fetch_slice is None:
+            fetch_slice = resolved.log_fetch_slice
+        if buffer is None:
+            buffer = resolved.log_buffer
+        if buffer_rows is None:
+            buffer_rows = resolved.log_buffer_rows
+        if max_lag is None:
+            max_lag = resolved.log_max_lag
     if interval is None:
         interval = (resolved.log_interval if replay else None) or _DEFAULT_INTERVAL
     if replaying:
@@ -191,11 +208,10 @@ def logs(
         raise ConfigError("--follow does not support --count")
     if follow and sort is not None:
         raise ConfigError("--follow always orders oldest-first and does not support --sort")
-    if fetch_slice < 1:
-        raise ConfigError("--fetch-slice must be 1 or more seconds")
-    check_skip_note_every(skip_note_every)
+    check_fetch_slice(fetch_slice)
     check_buffer(buffer)
     check_max_lag(max_lag)
+    check_buffer_rows(buffer_rows)
     check_reconnect_cap(reconnect_cap)
     if interval <= 0:
         raise ConfigError("--interval must be a positive number of seconds")
@@ -282,9 +298,9 @@ def logs(
             tz=tz,
             table=format_name == "table",
             row_transform=flag_lag,
-            slice_s=fetch_slice,
-            skip_note_every=skip_note_every,
-            buffer_s=buffer,
+            slice_s=fetch_slice or DEFAULT_SLICE_S,
+            buffer_rows=buffer_rows or DEFAULT_BUFFER_ROWS,
+            buffer_s=buffer or DEFAULT_BUFFER_S,
             max_lag=max_lag,
             reconnect_cap=reconnect_cap,
         )

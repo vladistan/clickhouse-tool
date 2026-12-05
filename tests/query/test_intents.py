@@ -11,7 +11,7 @@ pytestmark = pytest.mark.unit
 
 def test_logs_intent_round_trips_every_filter_flag() -> None:
     filters = Filters(
-        host="firewall7",
+        host="web1",
         service="api",
         namespace="prod",
         container="nginx",
@@ -37,7 +37,7 @@ def test_logs_intent_round_trips_every_filter_flag() -> None:
 
 
 def test_count_intent_is_a_distinct_type_not_a_mutated_logs_intent() -> None:
-    filters = Filters(host="firewall7", search="refused")
+    filters = Filters(host="web1", search="refused")
     logs_intent = LogsIntent(filters=filters, columns=("ts",), limit=10, sort="ts:asc")
 
     count_intent = CountIntent.from_logs_intent(logs_intent)

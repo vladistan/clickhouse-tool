@@ -28,7 +28,7 @@ from clickhouse_tool.query.intents import MetricSource
 pytestmark = pytest.mark.unit
 
 runner = CliRunner()
-_PILOT = ResolvedProfile(host="ch.example", database="otel", active_profile="pilot")
+_LOCAL = ResolvedProfile(host="ch.example", database="otel", active_profile="local")
 _STACK = ResolvedProfile(
     host="ch.stack.example",
     database="default",
@@ -39,10 +39,10 @@ _STACK = ResolvedProfile(
 
 def test_header_names_profile_store_table_time_and_window() -> None:
     line = header_line(
-        _PILOT, table="otel_logs", time_column="Timestamp", zone="UTC", window="-1h..now"
+        _LOCAL, table="otel_logs", time_column="Timestamp", zone="UTC", window="-1h..now"
     )
     assert line == (
-        "profile=pilot  store=ch.example/otel  table=otel_logs  time=Timestamp (UTC)  window=-1h..now"
+        "profile=local  store=ch.example/otel  table=otel_logs  time=Timestamp (UTC)  window=-1h..now"
     )
 
 
@@ -51,13 +51,13 @@ def test_header_marks_stack_as_clickstack_and_never_shows_a_password() -> None:
         host="h",
         active_profile="stack",
         store_label="ClickStack",
-        password="hunter2",  # noqa: S106
+        password="hunter2",  # noqa: S106  # pragma: allowlist secret
         user="app",
     )
     line = header_line(secret)
     assert line.startswith("profile=stack (ClickStack)  store=h/")
     assert "hunter2" not in line
-    assert "ClickStack" not in header_line(_PILOT)
+    assert "ClickStack" not in header_line(_LOCAL)
 
 
 def test_header_stays_under_160_cells() -> None:
@@ -70,25 +70,25 @@ def test_labels() -> None:
     assert zone_label("Europe/Berlin", utc=False, configured="local") == "local Europe/Berlin"
     assert zone_label("Europe/Berlin", utc=True, configured="local") == "Europe/Berlin"
     assert zone_label("Asia/Tokyo", utc=False, configured="Asia/Tokyo") == "Asia/Tokyo"
-    assert table_label(_PILOT, "otel.otel_logs") == "otel_logs"
-    assert table_label(_PILOT, "flowlogs.flow_log") == "flowlogs.flow_log"
+    assert table_label(_LOCAL, "otel.otel_logs") == "otel_logs"
+    assert table_label(_LOCAL, "flowlogs.flow_log") == "flowlogs.flow_log"
 
 
 def test_show_header_follows_the_flag_and_the_terminal(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
-    show_header(_PILOT, None)
-    show_header(_PILOT, False)
+    show_header(_LOCAL, None)
+    show_header(_LOCAL, False)
     assert capsys.readouterr().err == ""
-    show_header(_PILOT, True)
+    show_header(_LOCAL, True)
     captured = capsys.readouterr()
-    assert captured.err.startswith("profile=pilot")
+    assert captured.err.startswith("profile=local")
     assert captured.out == ""
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-    show_header(_PILOT, None)
-    assert capsys.readouterr().err.startswith("profile=pilot")
-    show_header(_PILOT, False)
+    show_header(_LOCAL, None)
+    assert capsys.readouterr().err.startswith("profile=local")
+    show_header(_LOCAL, False)
     assert capsys.readouterr().err == ""
 
 
@@ -128,7 +128,7 @@ def _stubs(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
         kinds = ("gauge", "sum") if kind == "all" else (kind,)
         return tuple(MetricSource(k, f"otel.otel_metrics_{k}") for k in kinds)
 
-    monkeypatch.setattr(wiring, "load_profile", lambda _p, **_k: _PILOT)
+    monkeypatch.setattr(wiring, "load_profile", lambda _p, **_k: _LOCAL)
     monkeypatch.setattr(wiring, "open_client", lambda _p, **_k: _Client())
     monkeypatch.setattr(wiring, "resolve_metric_sources", fake_sources)
     for module in (logs_module, flows_module, metrics_module, facets_module):
@@ -283,7 +283,7 @@ def test_run_exits_with_schema_code_and_one_stderr_line(
 
     import clickhouse_tool.cli.commands.query as query_module
 
-    monkeypatch.setattr(wiring, "load_profile", lambda _p, **_k: _PILOT)
+    monkeypatch.setattr(wiring, "load_profile", lambda _p, **_k: _LOCAL)
     monkeypatch.setattr(wiring, "open_client", lambda _p, **_k: _Failing())
     monkeypatch.setattr(query_module, "_resolve_sql", lambda sql: sql)
     monkeypatch.setattr(sys, "argv", ["clickhouse-tool", "query", "SELECT TimeUnixx FROM a.b"])

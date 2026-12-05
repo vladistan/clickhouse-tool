@@ -22,6 +22,8 @@ from clickhouse_tool.core.models import ColumnMeta, RowSet, SqlStatement
 from clickhouse_tool.formatters import Formatter
 from clickhouse_tool.formatters.base import PendingLines
 from clickhouse_tool.formatters.cells import DIM_OFF, DIM_ON
+from clickhouse_tool.formatters.json import JsonFormatter
+from clickhouse_tool.formatters.toon import ToonFormatter
 from clickhouse_tool.query.builder import (
     CURSOR_COLUMN,
     FOLLOW_BATCH_LIMIT,
@@ -73,6 +75,9 @@ def run_statement(
             for line in formatter.format(rows):
                 print(line)
             _flush_pending(formatter)
+            if not rows.rows and not isinstance(formatter, JsonFormatter | ToonFormatter):
+                sys.stdout.flush()
+                print("no rows", file=sys.stderr)
     finally:
         client.close()
 
@@ -166,7 +171,7 @@ def run_follow(
     """Poll for rows after ``since`` and print each batch until interrupted.
 
     ``build_poll`` maps a cursor to a statement. ``pace`` spreads a batch over the interval.
-    ``legend`` is called after every poll.
+    Every poll ends with a ``legend`` call.
     """
     replay_sleep = sleep or time.sleep
     clock = clock or time.monotonic
@@ -287,7 +292,7 @@ def _print_marker(text: str) -> None:
 
 
 def _announce_interrupt() -> None:
-    """Tell on stderr, at once, that Ctrl-C was seen; dim on a terminal unless ``NO_COLOR`` is set."""
+    """Acknowledge Ctrl-C on stderr at once; dim on a terminal unless ``NO_COLOR`` is set."""
     text = "\n^C received, exiting..."
     if sys.stderr.isatty() and not os.environ.get("NO_COLOR"):
         text = f"{DIM_ON}{text}{DIM_OFF}"
@@ -432,7 +437,7 @@ def run_metric_follow(
 ) -> None:
     """Poll for new metric datapoints after ``since``, oldest first. See :func:`run_follow`.
 
-    ``max_per_poll`` shows only each poll's newest rows, notes how many were skipped and jumps the cursor to the newest.
+    ``max_per_poll`` shows only each poll's newest rows, notes the skipped count and jumps the cursor to the newest.
     """
     tracing.finish_command()
     try:
@@ -454,7 +459,7 @@ def run_metric_follow(
                 cursor, visible = _advance_cursor(oldest_first, METRIC_CURSOR_COLUMN)
                 _emit_batch(formatter.format(visible))
                 if rows.row_count >= max_per_poll:
-                    _note_unshown(client, query, sources, before, rows.row_count)
+                    _note_skipped_rows(client, query, sources, before, rows.row_count)
             (sleep or time.sleep)(poll_interval)
     except KeyboardInterrupt:
         _announce_interrupt()
@@ -463,7 +468,7 @@ def run_metric_follow(
         client.close()
 
 
-def _note_unshown(
+def _note_skipped_rows(
     client: ChClient,
     query: MetricQuery,
     sources: tuple[MetricSource, ...],
@@ -498,7 +503,7 @@ def run_latest_follow(
 ) -> None:
     """Re-run ``statement`` every ``interval`` seconds and redraw it until interrupted.
 
-    A table gets an ``updated`` header; a terminal is cleared first, a pipe gets blank-line-separated blocks.
+    A table gets an ``updated`` header; a terminal clears first, a pipe gets blank-line-separated blocks.
     """
     pause = sleep or time.sleep
     now = clock or time.monotonic

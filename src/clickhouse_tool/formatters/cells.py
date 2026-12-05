@@ -43,7 +43,7 @@ def visible_len(text: str) -> int:
 
 
 def pad(text: str, width: int) -> str:
-    """Right-pad ``text`` to ``width`` cells; a wider text is returned as is."""
+    """Right-pad ``text`` to ``width`` cells; return a wider text as is."""
     return text + " " * max(0, width - visible_len(text))
 
 

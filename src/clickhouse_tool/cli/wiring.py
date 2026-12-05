@@ -66,7 +66,7 @@ def _unwrap_credential(value: str | SsmRef | SecretStr | None, field_name: str) 
 
 @contextmanager
 def _credentials_notice(profile: ResolvedProfile) -> Iterator[None]:
-    """Show a message on a terminal's stderr while SSM secrets are fetched, then erase it."""
+    """Show a message on a terminal's stderr during the SSM secret fetch, then erase it."""
     pending = any(isinstance(getattr(profile, name), SsmRef) for name in ("user", "password"))
     if not (pending and sys.stderr.isatty()):
         yield

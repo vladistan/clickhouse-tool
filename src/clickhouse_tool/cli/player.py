@@ -11,11 +11,16 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
-from clickhouse_tool.cli.replay import Replay, ReplayClock, Slowdown
+from clickhouse_tool.cli.replay import (
+    DEFAULT_BUFFER_ROWS,
+    Replay,
+    ReplayClock,
+    Slowdown,
+)
 from clickhouse_tool.cli.runner import (
     _announce_interrupt,
     _emit_batch,
@@ -34,12 +39,8 @@ from clickhouse_tool.formatters.cells import dim
 from clickhouse_tool.formatters.flowpair import RECORDS, FlowPairer
 from clickhouse_tool.query.builder import ARRIVAL_SETTLE_S, FOLLOW_BATCH_LIMIT
 
-# Hard memory cap in rows: a fixed slowdown stops fetching at it, an adaptive one purges due rows.
+# Memory cap in rows of a fixed slowdown, which stops fetching at it.
 BUFFER_CAP = 200_000
-# A purge drops due rows, oldest first, until this many rows remain.
-PURGE_KEEP = 1000
-# Default real seconds one skip note of an adaptive player covers.
-DEFAULT_SKIP_NOTE_S = 15.0
 # A fetch window is never narrower than this many seconds of replay time.
 MIN_WINDOW_S = 5
 # Default seconds of display time the fetcher keeps buffered ahead of the playing position.
@@ -64,10 +65,6 @@ MAX_GAPS = 50_000
 LAG_LINE_S = 300.0
 # A fetch that starts this many seconds after its window was ready is tagged late.
 LATE_FETCH_S = 1.0
-# A burst of arrivals spreads over at most this many seconds of replay time.
-MAX_SPREAD_S = 30.0
-# Default replay lag in seconds past which an adaptive replay jumps to current data.
-DEFAULT_MAX_LAG_S = 120.0
 # A fetch query that runs longer than this many seconds counts as failed.
 QUERY_TIMEOUT_S = 90.0
 # Retry delays after a failed fetch double from 1 s up to this many seconds.
@@ -78,7 +75,7 @@ SLICE_S = 0.25
 
 @dataclass(eq=False)
 class Item:
-    """One buffered row: its replay time, its columns and the notes to print before it.
+    """One buffered row: its replay time and its columns.
 
     ``back`` is the reverse flow of a merged pair; the pair counts as one row.
     """
@@ -86,7 +83,6 @@ class Item:
     stamp: float
     columns: tuple[ColumnMeta, ...]
     row: tuple[object, ...]
-    notes: list[str] = field(default_factory=list)
     back: tuple[object, ...] | None = None
 
 
@@ -124,13 +120,16 @@ def skip_marker(table: bool) -> Callable[[str], None]:
 
 
 class Buffer:
-    """Rows waiting to play; at ``BUFFER_CAP`` rows it blocks the fetcher or purges.
+    """Rows waiting to play.
 
-    A purge drops due rows, oldest first, down to ``PURGE_KEEP`` rows and notes it on the first kept row.
+    Without ``purge`` it takes rows up to ``BUFFER_CAP``. With ``purge`` it takes every row, and at
+    75% of ``capacity`` drops the oldest half, leaving a marker in ``notes``.
     """
 
-    def __init__(self, *, purge: bool, tz: str) -> None:
+    def __init__(self, *, purge: bool, tz: str, capacity: int = DEFAULT_BUFFER_ROWS) -> None:
         self.purges = purge
+        self.capacity = capacity
+        self.notes: list[str] = []
         self._tz = tz
         self._items: deque[Item] = deque()
         self._cond = threading.Condition()
@@ -168,8 +167,9 @@ class Buffer:
             rest: list[Item] = []
             if self.purges:
                 self._items.extend(items)
-                if len(self._items) > BUFFER_CAP:
-                    event = self._drop_oldest()
+                full = max(self.capacity * 3 // 4, 1)
+                event = self._drop_halves(lambda: len(self._items) >= full, "buffer 75% full")
+                self.cap_hit = self.cap_hit or event is not None
             else:
                 room = BUFFER_CAP - len(self._items)
                 self._items.extend(items[:room])
@@ -178,6 +178,15 @@ class Buffer:
         if event is not None:
             tracing.mark("cli.purge", **event)
         return rest
+
+    def expire(self, cutoff: float) -> None:
+        """Drop the oldest half, again if needed, while the oldest row predates ``cutoff``."""
+        with self._held():
+            event = self._drop_halves(
+                lambda: bool(self._items) and self._items[0].stamp < cutoff, "over --max-lag"
+            )
+        if event is not None:
+            tracing.mark("cli.purge", **event)
 
     def _due_count(self, playing: float | None) -> int:
         if playing is None:
@@ -189,39 +198,50 @@ class Buffer:
             count += 1
         return count
 
-    def future_rows(self, playing: float | None) -> int:
-        """Rows that are not yet due at ``playing``."""
+    def future_rows(self, playing: float) -> int:
+        """Rows at the new end that are not yet due at ``playing``."""
         with self._cond:
-            return len(self._items) - self._due_count(playing)
+            count = 0
+            for item in reversed(self._items):
+                if item.stamp <= playing:
+                    break
+                count += 1
+            return count
 
     def due_rows(self, playing: float | None) -> int:
         with self._held():
             return self._due_count(playing)
 
-    def _drop_oldest(self) -> dict[str, object] | None:
-        """Drop due rows down to ``PURGE_KEEP``; return the data of the ``cli.purge`` event."""
+    def _drop_halves(self, more: Callable[[], bool], reason: str) -> dict[str, object] | None:
+        """Drop the oldest half while ``more``; return the data of the ``cli.purge`` event.
+
+        The caller holds the lock. One call counts as one block with one marker.
+        """
         began = time.perf_counter()
         before = len(self._items)
-        count = min(self._due_count(self.playing), before - PURGE_KEEP)
-        if count <= 0:
+        first = last = 0.0
+        while more():
+            for _ in range(max(len(self._items) // 2, 1)):
+                stamp = self._items.popleft().stamp
+                if len(self._items) == before - 1:
+                    first = stamp
+                last = stamp
+        count = before - len(self._items)
+        if not count:
             return None
-        dropped = [self._items.popleft() for _ in range(count)]
-        first, last = dropped[0].stamp, dropped[-1].stamp
-        self.skipped += len(dropped)
+        self.skipped += count
         self.purge_count += 1
-        text = (
-            f"[{len(dropped)} rows skipped, "
-            f"{_clock_text(first, self._tz)} to {_clock_text(last, self._tz)}]"
-        )
-        self._items[0].notes = [*(n for item in dropped for n in item.notes), text]
+        data_from, data_to = _clock_text(first, self._tz), _clock_text(last, self._tz)
+        self.notes.append(f"[{count} rows skipped, {data_from} to {data_to}: {reason}]")
         return {
             "wall_epoch": round(time.time(), 3),
             "wall_ms": round((time.perf_counter() - began) * 1000, 3),
-            "rows_dropped": len(dropped),
+            "reason": reason,
+            "rows_dropped": count,
             "depth_before": before,
             "depth_after": len(self._items),
-            "data_from": _clock_text(first, self._tz),
-            "data_to": _clock_text(last, self._tz),
+            "data_from": data_from,
+            "data_to": data_to,
         }
 
     def pop(self) -> Item | None:
@@ -229,21 +249,17 @@ class Buffer:
         with self._held():
             return self._items.popleft() if self._items else None
 
-    def take_due(self, playing: float, limit: int) -> tuple[list[Item], list[Item], float | None]:
-        """Pop the rows due at ``playing``; return the oldest ``limit``, the rest dropped and the next stamp.
+    def take_due(self, playing: float, limit: int) -> tuple[list[Item], list[str], float | None]:
+        """Pop up to ``limit`` of the oldest rows due at ``playing``.
 
-        Due rows beyond ``limit`` are dropped, and a skip note rides on the first shown row.
-        With ``limit`` of 0 nothing is popped.
+        Return them, the pending markers and the stamp of the oldest row left.
         """
         with self._held():
             shown: list[Item] = []
-            dropped: list[Item] = []
-            while limit > 0 and self._items and self._items[0].stamp <= playing + 1e-9:
-                (shown if len(shown) < limit else dropped).append(self._items.popleft())
-            if dropped:
-                self.skipped += len(dropped)
-                shown[0].notes.extend(n for item in dropped for n in item.notes)
-            return shown, dropped, self._items[0].stamp if self._items else None
+            while len(shown) < limit and self._items and self._items[0].stamp <= playing + 1e-6:
+                shown.append(self._items.popleft())
+            notes, self.notes = self.notes, []
+            return shown, notes, self._items[0].stamp if self._items else None
 
     def drop_before(self, stamp: float) -> tuple[int, float, float]:
         """Drop every row older than ``stamp``; return the count and the first and last dropped stamp."""
@@ -273,39 +289,16 @@ class Buffer:
             self._cond.notify_all()
 
 
-def _sample_order(count: int) -> list[int]:
-    """Positions ``0..count-1`` ordered so that every prefix covers the run evenly (bit reversal)."""
-    bits = max((count - 1).bit_length(), 1)
-    return sorted(range(count), key=lambda k: int(format(k, f"0{bits}b")[::-1], 2))
-
-
-def _spread(
-    items: list[Item],
-    *,
-    until: float | None = None,
-    rate: float | None = None,
-    sample: bool = False,
-) -> list[Item]:
-    """Give the ``m`` rows of each replay second the times ``s + k/m``.
-
-    With ``rate``, a burst spreads over ``m / rate`` seconds, up to the next stamp (``until`` for the last).
-    With ``sample``, the burst order puts an even sample of rows first.
-    """
+def _spread(items: list[Item]) -> list[Item]:
+    """Give the ``m`` rows of each replay second the times ``s + k/m``."""
     start = 0
     while start < len(items):
         end = start
         while end < len(items) and items[end].stamp == items[start].stamp:
             end += 1
         second, count = items[start].stamp, end - start
-        span = 1.0
-        if rate is not None:
-            edge = items[end].stamp if end < len(items) else until
-            if edge is not None:
-                span = max(1.0, min(edge - second, count / rate, MAX_SPREAD_S))
-        if sample and count > 2:
-            items[start:end] = [items[start + k] for k in _sample_order(count)]
         for k in range(count):
-            items[start + k].stamp = second + k * span / count
+            items[start + k].stamp = second + k / count
         start = end
     return items
 
@@ -320,7 +313,8 @@ def _row(item: Item, values: dict[str, object] | None) -> tuple[object, ...]:
 class Fetcher:
     """Walks the replay timeline in windows and queues each row; one ``step`` runs one query.
 
-    A fixed slowdown pauses at a full buffer. A ``pairer`` queues a flow and its reverse as one row.
+    A fixed slowdown pauses at a full buffer. A purging one gets every row up to the delayed
+    clock. A ``pairer`` queues a flow and its reverse as one row.
     """
 
     def __init__(
@@ -336,13 +330,11 @@ class Fetcher:
         slice_s: float | None = None,
         pace: float = 1.0,
         buffer_s: float | None = None,
-        rate: float | None = None,
         max_lag: float = 0.0,
         query_timeout: float | None = None,
         reconnect_cap: float | None = None,
     ) -> None:
         self._reconnect_cap = reconnect_cap
-        self._rate = rate
         self._max_lag = max_lag
         self._query_timeout = query_timeout
         self._failures = 0
@@ -366,7 +358,6 @@ class Fetcher:
         self._after: tuple[str, ...] | None = None
         self._carry: list[Item] = []
         self._pending: list[Item] = []
-        self._tail: list[Item] = []
         self._paused = False
         self._backoff = False
         self.error: BaseException | None = None
@@ -501,7 +492,6 @@ class Fetcher:
         self._end = target + self._length
         self._after = None
         self._carry = []
-        self._tail = []
         self._pending = []
         self._buffer.covered = float(target)
         self._last_ok = now
@@ -521,23 +511,26 @@ class Fetcher:
     def _backed_off(self) -> bool:
         """Whether the look-ahead is full: stops at target plus 20%, resumes below target.
 
-        An adaptive buffer also stops when future rows fill the room ``BUFFER_CAP`` leaves
-        (records ``cap_hit``) and resumes at half of it.
+        A purging buffer never holds back rows up to the delayed clock. Beyond it, the look-ahead
+        also stops once the rows not yet due fill a quarter of the capacity.
         """
         buffer = self._buffer
         if len(buffer) == 0:
             self._backoff = False
             return False
-        depth = self._depth_s()
-        full = depth >= self._ceiling
-        low = depth < self._target
         if buffer.purges:
-            future = buffer.future_rows(buffer.playing)
-            budget = BUFFER_CAP - (len(buffer) - future)
-            if future >= budget:
-                full = True
-                buffer.cap_hit = True
-            low = low and future * 2 < budget
+            due_until = self._clock.server_now() - self._clock.delay_s
+            if self._start <= due_until:
+                return False
+            ahead = buffer.covered - due_until
+            future = buffer.future_rows(due_until)
+            budget = max(buffer.capacity // 4, 1)
+            full = ahead >= self._ceiling or future >= budget
+            low = ahead < self._target and future * 2 < budget
+        else:
+            depth = self._depth_s()
+            full = depth >= self._ceiling
+            low = depth < self._target
         if full:
             self._backoff = True
         elif low:
@@ -612,34 +605,10 @@ class Fetcher:
             self._after = None
         if self._pairer is not None:
             queue = self._pair(queue, None if full else float(self._start))
-        if self._rate is not None and self._pairer is None:
-            queue = self._smooth(queue, None if full else float(self._start))
-        else:
-            queue = _spread(queue)
+        queue = _spread(queue)
         self._pending += queue
         self._pending = self._buffer.add(self._pending)
         return len(queue)
-
-    def _smooth(self, queue: list[Item], until: float | None) -> list[Item]:
-        """Spread bursts over the quiet seconds after them; the newest burst waits for its end.
-
-        ``until`` is the time up to which every row is in, or ``None`` after a full page.
-        """
-        rate = self._rate or 1.0
-        queue = self._tail + queue
-        self._tail = []
-        if not queue:
-            return []
-        cut = len(queue)
-        while cut > 0 and queue[cut - 1].stamp == queue[-1].stamp:
-            cut -= 1
-        body, tail = queue[:cut], queue[cut:]
-        _spread(body, until=tail[0].stamp, rate=rate, sample=True)
-        if until is not None and until - tail[0].stamp >= min(len(tail) / rate, MAX_SPREAD_S):
-            _spread(tail, until=until, rate=rate, sample=True)
-            return body + tail
-        self._tail = tail
-        return body
 
     def _pair(self, queue: list[Item], settled: float | None) -> list[Item]:
         """Merge each flow with its reverse; ``settled`` is the time up to which every row is in."""
@@ -834,8 +803,8 @@ class PlayStats:
 class Player:
     """Release buffered rows on a schedule; ``now`` and ``sleep`` supply time.
 
-    A fixed slowdown ``N`` stretches each replay second to ``N`` seconds. An adaptive one
-    follows real time and shows up to ``R`` due rows a second; a note sums skips.
+    A fixed slowdown ``N`` stretches each replay second to ``N`` seconds. An adaptive one prints
+    the rows due on the delayed clock in order, at up to ``R`` a second.
     """
 
     def __init__(
@@ -852,10 +821,8 @@ class Player:
         idle: Callable[[float], None] | None = None,
         legend: Callable[[], None] | None = None,
         stats: PlayStats | None = None,
-        skip_every: float = DEFAULT_SKIP_NOTE_S,
         max_lag: float = 0.0,
     ) -> None:
-        self._skip_every = skip_every
         self._max_lag = max_lag
         self._resets = 0
         period = 1 / slowdown.value if slowdown.adaptive else None
@@ -879,9 +846,9 @@ class Player:
         self._credit = 1.0
         self._stall: dict[str, object] | None = None
         self._last_print = now()
-        self._drained = False
-        self._credit_at = 0.0
-        self._skip: tuple[int, float, float, float] | None = None
+        self._credit_at: float | None = None
+        self._expected: float | None = None
+        self._seen = False
 
     def _pace(self) -> float:
         return 1.0 if self._slowdown.adaptive else self._slowdown.value
@@ -897,9 +864,9 @@ class Player:
 
     def step(self) -> float | None:
         """Show the rows now due in one write; return the seconds to the next, or ``None`` if empty."""
-        self._maybe_reset()
         if self._slowdown.adaptive:
             return self._step_adaptive()
+        self._maybe_reset()
         lines: list[str] = []
         late = 0.0
         try:
@@ -921,48 +888,44 @@ class Player:
                 _emit_batch(lines)
                 self.stats.printed(self._now(), len(lines), late)
 
+    def _delayed_now(self) -> float:
+        return self._clock.server_now() - self._clock.delay_s
+
     def _step_adaptive(self) -> float | None:
         now = self._now()
         rate = self._slowdown.value
-        if self._origin is None or self._drained:
-            first = self._buffer.peek_stamp()
-            if first is None:
-                return None
-            self._origin = (first, now)
-            self._credit_at = now
-            self._drained = False
-        self._credit = min(self._credit + (now - self._credit_at) * rate, max(rate, 1.0))
+        due_until = self._delayed_now()
+        if self._max_lag:
+            self._buffer.expire(due_until - self._max_lag)
+        if self._credit_at is not None:
+            # Credit covers one late tick, so idle time never turns into a burst.
+            ceiling = max(rate * SLICE_S, 1.0)
+            self._credit = min(self._credit + (now - self._credit_at) * rate, ceiling)
         self._credit_at = now
-        playing = self._playing() or 0.0
-        shown, dropped, upcoming = self._buffer.take_due(playing, int(self._credit + 1e-9))
-        if dropped:
-            self._skipped_rows(dropped, now)
+        shown, notes, upcoming = self._buffer.take_due(due_until, int(self._credit + 1e-6))
+        self._seen = self._seen or bool(shown) or upcoming is not None
+        self._print_notes(notes)
         if shown:
             self._credit -= len(shown)
-            base, began = self._origin
-            late = max(0.0, now - (began + shown[0].stamp - base))
+            late = 0.0 if self._expected is None else max(0.0, now - self._expected)
             lines: list[str] = []
             for item in shown:
-                self._show(item, lines, now)
+                self._show(item, lines)
             wrote = self._now()
             _emit_batch(lines)
             self.stats.timed(write=self._now() - wrote)
             self.stats.printed(self._now(), len(lines), late)
-        if not shown:
-            self._skip_note(now)
         if upcoming is None:
-            self._skip_note(now, force=True)
-            self._drained = self._starved()
+            self._expected = None
             return None
-        wait = max(upcoming - playing, (1.0 - self._credit) / rate, 0.001)
-        if self._skip_every and wait >= self._skip_every:
-            self._skip_note(now, force=True)
+        wait = max(upcoming - due_until, (1.0 - self._credit) / rate, 0.001)
+        self._expected = now + wait
         return wait
 
     def _maybe_reset(self) -> None:
         """Jump to current data once the playback lags the delayed clock by over ``max_lag`` seconds.
 
-        Needs fetched data newer than the playing position. Rows older than the jump are dropped.
+        Needs fetched data newer than the playing position. The jump drops older rows.
         """
         playing = self._playing()
         if not self._max_lag or playing is None:
@@ -973,16 +936,12 @@ class Player:
             return
         jump = min(target, covered)
         now = self._now()
-        self._skip_note(now, force=True)
         dropped, _, _ = self._buffer.drop_before(jump)
         if self._held is not None and self._held.stamp < jump:
             self._held = None
             self._buffer.skipped += 1
             dropped += 1
         self._origin = (jump, now)
-        self._credit = 1.0
-        self._credit_at = now
-        self._drained = False
         self._resets += 1
         text = (
             f"[replay reset: jumped {_span_text(jump - playing)} of backlog "
@@ -999,43 +958,16 @@ class Player:
             note=text,
         )
 
-    def _skipped_rows(self, dropped: list[Item], now: float) -> None:
-        """Fold ``dropped`` into the pending skip note; nothing is kept when notes are off."""
-        if not self._skip_every:
-            return
-        count, first, _, began = self._skip or (0, dropped[0].stamp, 0.0, now)
-        self._skip = (count + len(dropped), first, dropped[-1].stamp, began)
-
-    def _skip_note(self, now: float, *, force: bool = False) -> None:
-        """Print the pending skip note once its window has elapsed, or at once with ``force``."""
-        if self._skip is None or not (force or now - self._skip[3] >= self._skip_every):
-            return
-        count, first, last, _ = self._skip
-        text = (
-            f"[{count} rows skipped, {_clock_text(first, self._tz)} to {_clock_text(last, self._tz)}, "
-            f"in the last {self._skip_every:g} s]"
-        )
-        self._skip = None
-        self._marker(text)
-        tracing.mark("cli.skip", note=text)
+    def _print_notes(self, notes: list[str]) -> None:
+        for text in notes:
+            self._marker(text)
+            tracing.mark("cli.skip", note=text)
 
     def flush_skip(self) -> None:
-        """Print the pending skip note, at the end of a replay."""
-        self._skip_note(self._now(), force=True)
+        """Print the pending drop markers, at the end of a replay."""
+        self._print_notes(self._buffer.take_due(0.0, 0)[1])
 
-    def _show(self, item: Item, lines: list[str], now: float | None = None) -> None:
-        if now is not None and self._skip is not None and now - self._skip[3] >= self._skip_every:
-            if lines:
-                _emit_batch(lines)
-                lines.clear()
-            self._skip_note(now)
-        if item.notes:
-            if lines:
-                _emit_batch(lines)
-                lines.clear()
-            for text in item.notes:
-                self._marker(text)
-                tracing.mark("cli.skip", note=text)
+    def _show(self, item: Item, lines: list[str]) -> None:
         self._buffer.position = item.stamp
         rows = (item.row,) if item.back is None else (item.row, item.back)
         chunk = RowSet(columns=item.columns, rows=rows, row_count=len(rows))
@@ -1044,7 +976,9 @@ class Player:
         self._stalled = False
 
     def _playing(self) -> float | None:
-        """Replay time at this moment, had the clock run at the pace of the schedule."""
+        """Replay time at this moment: the delayed clock if adaptive, else the schedule's position."""
+        if self._slowdown.adaptive:
+            return self._delayed_now() if self._seen else None
         if self._origin is None:
             return None
         base, began = self._origin
@@ -1153,7 +1087,7 @@ class Player:
                 "playing_ts": playing,
                 "now_ts": round(self._clock.server_now(), 3),
                 "fetcher_state": buffer.fetcher_state,
-                "purge_pending": self._skip is not None,
+                "purge_pending": bool(buffer.notes),
                 "deadline_in_s": None if wait is None else round(wait, 3),
                 "due_rows": buffer.due_rows(playing),
             }
@@ -1171,23 +1105,25 @@ def run_replay(
     table: bool,
     row_transform: Callable[[RowSet], RowSet] | None = None,
     legend: Callable[[], None] | None = None,
+    # Set: the fetcher merges each flow with its reverse.
     pair_window: float | None = None,
     pair: bool = True,
+    # Sum repeats of a 5-tuple first and add a ``records`` column.
     collapse: bool = False,
+    # Longest span one fetch covers, in replay seconds.
     slice_s: float | None = DEFAULT_SLICE_S,
-    skip_note_every: float = DEFAULT_SKIP_NOTE_S,
+    # Capacity in rows of an adaptive replay's buffer.
+    buffer_rows: int = DEFAULT_BUFFER_ROWS,
+    # Seconds the fetcher keeps buffered ahead.
     buffer_s: float | None = None,
+    # Lag in seconds past which old rows drop; unset or 0 is off.
     max_lag: float | None = None,
     query_timeout: float | None = QUERY_TIMEOUT_S,
     reconnect_cap: float | None = None,
 ) -> None:
-    """Fetch the replay on a daemon thread and play it here until interrupted.
-
-    ``max_lag`` is the lag that triggers a jump to current data; unset, it is
-    ``DEFAULT_MAX_LAG_S`` if adaptive, else off. 0 is off.
-    """
-    buffer = Buffer(purge=slowdown.adaptive, tz=tz)
-    lag = max_lag if max_lag is not None else (DEFAULT_MAX_LAG_S if slowdown.adaptive else 0.0)
+    """Fetch the replay on a daemon thread and play it here until interrupted."""
+    buffer = Buffer(purge=slowdown.adaptive, tz=tz, capacity=buffer_rows)
+    lag = max_lag or 0.0
     fetcher = Fetcher(
         client,
         source,
@@ -1201,8 +1137,8 @@ def run_replay(
         slice_s=slice_s,
         pace=1.0 if slowdown.adaptive else slowdown.value,
         buffer_s=buffer_s,
-        rate=slowdown.value if slowdown.adaptive else None,
-        max_lag=lag,
+        # An adaptive replay fetches every row, so its fetcher never jumps.
+        max_lag=0.0 if slowdown.adaptive else lag,
         query_timeout=query_timeout,
         reconnect_cap=reconnect_cap,
     )
@@ -1215,7 +1151,6 @@ def run_replay(
         marker=skip_marker(table),
         idle=buffer.wait_for_rows,
         legend=legend,
-        skip_every=skip_note_every,
         max_lag=lag,
     )
     stop = threading.Event()

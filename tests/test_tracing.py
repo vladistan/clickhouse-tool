@@ -18,7 +18,7 @@ from clickhouse_tool.core import tracing
 from clickhouse_tool.core.client.hints import HintingClient
 from clickhouse_tool.core.errors import ConnectionFailed
 from clickhouse_tool.core.models import ColumnMeta, RowSet, SqlStatement
-from clickhouse_tool.core.monitoring import resolve_slow_query_s
+from clickhouse_tool.core.monitoring import resolve_slow_query_s, setup_sentry
 from clickhouse_tool.formatters.flowpair import PairingFlowFormatter
 
 pytestmark = pytest.mark.unit
@@ -56,8 +56,10 @@ class _Capture(Transport):
 
     def capture_envelope(self, envelope: Any) -> None:
         for item in envelope.items:
-            if item.type == "transaction":
-                self._sink.append(json.loads(json.dumps(item.payload.json, default=str)))
+            if item.type == "span":
+                for span in item.payload.json["items"]:
+                    attrs = {k: v["value"] for k, v in span["attributes"].items()}
+                    self._sink.append({**span, "attributes": attrs})
 
 
 @pytest.fixture
@@ -71,6 +73,10 @@ def events() -> Iterator[list[dict[str, Any]]]:
     )
     tracing.activate(0.5)
     yield captured
+    _stop_sentry()
+
+
+def _stop_sentry() -> None:
     tracing.deactivate()
     sentry_sdk.flush(1)
     client = sentry_sdk.get_client()
@@ -84,11 +90,23 @@ def events() -> Iterator[list[dict[str, Any]]]:
         scope.set_client(None)
 
 
-def _txns(captured: list[dict[str, Any]], op: str) -> list[dict[str, Any]]:
+def _roots(captured: list[dict[str, Any]], op: str) -> list[dict[str, Any]]:
+    """The root spans of ``op``, each with the spans of its segment under ``spans``."""
     sentry_sdk.flush(2)
     return [
-        e for e in captured if e.get("type") == "transaction" and e["contexts"]["trace"]["op"] == op
+        {
+            **root,
+            "spans": [
+                s for s in captured if s["trace_id"] == root["trace_id"] and not s["is_segment"]
+            ],
+        }
+        for root in captured
+        if root["is_segment"] and root["attributes"]["sentry.op"] == op
     ]
+
+
+def _op(span: dict[str, Any]) -> str:
+    return str(span["attributes"]["sentry.op"])
 
 
 def test_scrub_sql_replaces_literals_and_placeholders() -> None:
@@ -112,7 +130,6 @@ def test_disabled_is_a_shared_no_op() -> None:
     with tracing.span("cli.render") as trace:
         trace.data("k", 1)
         trace.tag("k", 1)
-        trace.measure("m", 1.0)
         trace.fail()
         with trace.bind():
             pass
@@ -138,20 +155,20 @@ def test_command_transaction_with_query_span(events: list[dict[str, Any]]) -> No
         client.execute(SqlStatement("SELECT a FROM otel.t WHERE h = 'secretvalue'", {"h": SECRET}))
     tracing.finish_command()
 
-    (txn,) = _txns(events, "cli.command")
-    assert txn["transaction"] == "clickhouse-tool flows"
-    assert txn["tags"]["mode"] == "follow"
-    assert txn["tags"]["output_format"] == "json"
-    assert txn["tags"]["profile"] == "lab"
-    query = next(s for s in txn["spans"] if s["op"] == "db.query")
-    assert query["description"] == "SELECT a FROM otel.t WHERE h = ?"
-    assert query["data"]["db.system"] == "clickhouse"
-    assert query["data"]["db.sql.table"] == "otel.t"
-    assert query["data"]["rows"] == 1
-    assert query["data"]["query_id"] == "qid-1"
-    assert query["data"]["read_bytes"] == 42
-    assert query["tags"]["slow"] == "False"
-    assert any(s["op"] == "cli.schema" for s in txn["spans"])
+    (txn,) = _roots(events, "cli.command")
+    assert txn["name"] == "clickhouse-tool flows"
+    assert txn["attributes"]["mode"] == "follow"
+    assert txn["attributes"]["output_format"] == "json"
+    assert txn["attributes"]["profile"] == "lab"
+    query = next(s for s in txn["spans"] if _op(s) == "db.query")
+    assert query["name"] == "SELECT a FROM otel.t WHERE h = ?"
+    assert query["attributes"]["db.system"] == "clickhouse"
+    assert query["attributes"]["db.sql.table"] == "otel.t"
+    assert query["attributes"]["rows"] == 1
+    assert query["attributes"]["query_id"] == "qid-1"
+    assert query["attributes"]["read_bytes"] == 42
+    assert query["attributes"]["slow"] == "False"
+    assert any(_op(s) == "cli.schema" for s in txn["spans"])
     assert SECRET not in json.dumps(events) and "secretvalue" not in json.dumps(events)
 
 
@@ -166,13 +183,14 @@ def test_slow_query_is_tagged_and_errors_set_status(
     list(HintingClient(_Inner(), "otel").stream(SqlStatement("SELECT 2")))  # type: ignore[arg-type]
     tracing.finish_command("internal_error")
 
-    (txn,) = _txns(events, "cli.command")
-    failed, streamed = [s for s in txn["spans"] if s["op"] == "db.query"]
-    assert failed["tags"]["slow"] == "True"
-    assert failed["status"] == "internal_error"
-    assert failed["data"]["error_type"] == "ConnectionFailed"
-    assert streamed["data"]["rows"] == 2
-    assert txn["contexts"]["trace"]["status"] == "internal_error"
+    (txn,) = _roots(events, "cli.command")
+    failed, streamed = [s for s in txn["spans"] if _op(s) == "db.query"]
+    assert failed["attributes"]["slow"] == "True"
+    assert failed["status"] == "error"
+    assert failed["attributes"]["error_type"] == "ConnectionFailed"
+    assert streamed["attributes"]["rows"] == 2
+    assert txn["status"] == "error"
+    assert txn["attributes"]["outcome"] == "internal_error"
 
 
 def test_query_spans_stop_at_the_cap(events: list[dict[str, Any]]) -> None:
@@ -181,15 +199,15 @@ def test_query_spans_stop_at_the_cap(events: list[dict[str, Any]]) -> None:
     for _ in range(tracing.MAX_QUERY_SPANS + 5):
         client.execute(SqlStatement("SELECT 1"))
     tracing.finish_command()
-    (txn,) = _txns(events, "cli.command")
-    assert len([s for s in txn["spans"] if s["op"] == "db.query"]) == tracing.MAX_QUERY_SPANS
+    (txn,) = _roots(events, "cli.command")
+    assert len([s for s in txn["spans"] if _op(s) == "db.query"]) == tracing.MAX_QUERY_SPANS
 
 
 def test_finish_command_twice_sends_once(events: list[dict[str, Any]]) -> None:
     tracing.start_command(["flows"], frozenset({"flows"}))
     tracing.finish_command()
     tracing.finish_command()
-    assert len(_txns(events, "cli.command")) == 1
+    assert len(_roots(events, "cli.command")) == 1
 
 
 class _Source(Replay):
@@ -210,25 +228,49 @@ def test_fetch_in_a_worker_thread_is_its_own_transaction(events: list[dict[str, 
     worker.start()
     worker.join()
 
-    (txn,) = _txns(events, "cli.fetch")
-    assert txn["tags"]["mode"] == "replay"
-    assert txn["tags"]["late_poll"] == "True"
-    data = txn["contexts"]["trace"]["data"]
+    (txn,) = _roots(events, "cli.fetch")
+    assert txn["attributes"]["mode"] == "replay"
+    assert txn["attributes"]["late_poll"] == "True"
+    data = txn["attributes"]
     assert data["rows_fetched"] == 1
     assert data["rows_after_pair"] == 1
     assert data["buffer_depth"] == 1
     assert data["purges"] == 0
-    ops = [s["op"] for s in txn["spans"]]
+    ops = [_op(s) for s in txn["spans"]]
     assert "cli.query" in ops and "db.query" in ops
-    db = next(s for s in txn["spans"] if s["op"] == "db.query")
-    query = next(s for s in txn["spans"] if s["op"] == "cli.query")
+    db = next(s for s in txn["spans"] if _op(s) == "db.query")
+    query = next(s for s in txn["spans"] if _op(s) == "cli.query")
     assert db["parent_span_id"] == query["span_id"]
+
+
+def test_spans_carry_no_argument_values(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    captured: list[dict[str, Any]] = []
+    real_init = sentry_sdk.init
+    monkeypatch.setattr(
+        sentry_sdk, "init", lambda **kw: real_init(**kw, transport=_Capture(captured))
+    )
+    monkeypatch.setenv("CLICKHOUSE_TOOL_SENTRY_DSN", "http://key@127.0.0.1:1/1")
+    monkeypatch.setattr("sys.argv", ["clickhouse-tool", "logs", "--search", SECRET])
+    setup_sentry(commands=frozenset({"logs"}))
+    try:
+        tracing.mark("cli.skip")
+        with tracing.span("cli.orphan"):
+            pass
+        sentry_sdk.flush(2)
+    finally:
+        _stop_sentry()
+
+    (root,) = captured
+    assert root["attributes"]["process.command_args"] == ["logs", "--search"]
+    assert SECRET not in json.dumps(captured)
 
 
 def test_skip_note_sends_a_mark(events: list[dict[str, Any]]) -> None:
     tracing.mark("cli.skip", note="[5 rows skipped]")
-    (txn,) = _txns(events, "cli.skip")
-    assert txn["tags"]["skip"] == "true"
+    (txn,) = _roots(events, "cli.skip")
+    assert txn["attributes"]["skip"] == "true"
 
 
 class _Followed(_Inner):
@@ -274,14 +316,14 @@ def test_follow_poll_is_a_transaction_per_iteration(
             clock=lambda: next(clock_values, 5.0),
         )
 
-    assert len(_txns(events, "cli.command")) == 1
-    polls = _txns(events, "cli.poll")
+    assert len(_roots(events, "cli.command")) == 1
+    polls = _roots(events, "cli.poll")
     first = polls[0]
-    assert first["tags"]["mode"] == "follow"
-    assert {"cli.query", "db.query", "cli.render"} <= {s["op"] for s in first["spans"]}
-    assert first["contexts"]["trace"]["data"]["rows_fetched"] == 1
-    assert first["contexts"]["trace"]["data"]["cursor_epoch"] == 1700000000.0
-    assert first["contexts"]["trace"]["data"]["idle_ticks"] == 0
+    assert first["attributes"]["mode"] == "follow"
+    assert {"cli.query", "db.query", "cli.render"} <= {_op(s) for s in first["spans"]}
+    assert first["attributes"]["rows_fetched"] == 1
+    assert first["attributes"]["cursor_epoch"] == 1700000000.0
+    assert first["attributes"]["idle_ticks"] == 0
 
 
 def test_pairing_formatter_adds_a_pair_span(events: list[dict[str, Any]]) -> None:
@@ -292,9 +334,9 @@ def test_pairing_formatter_adds_a_pair_span(events: list[dict[str, Any]]) -> Non
     with trace.bind():
         list(formatter.format(RowSet(columns=(), rows=(), row_count=0)))
     trace.finish()
-    (txn,) = _txns(events, "cli.poll")
-    pair = next(s for s in txn["spans"] if s["op"] == "cli.pair")
-    assert pair["data"]["rows_out"] == 0
+    (txn,) = _roots(events, "cli.poll")
+    pair = next(s for s in txn["spans"] if _op(s) == "cli.pair")
+    assert pair["attributes"]["rows_out"] == 0
     assert formatter.waiting == 0
 
 

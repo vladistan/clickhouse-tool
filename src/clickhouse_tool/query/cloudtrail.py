@@ -27,7 +27,7 @@ _PROJECTION = (
 def _filters(query: CloudtrailQuery) -> list[Predicate]:
     """The log source first, then the time window, then each filter given."""
     filters = [
-        Predicate(f"{_ATTR}['log.source'] = 'aws.cloudtrail'", {}),
+        Predicate(f"{_ATTR}['log.source'] IN ('cloudtrail', 'aws.cloudtrail')", {}),
         time_predicate(query.window),
     ]
     if query.instance is not None:

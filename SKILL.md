@@ -163,8 +163,8 @@ clickhouse-tool tables [--profile NAME] [-f/--format ...]
 - Config precedence, highest first: CLI flag > `CLICKHOUSE_TOOL_*` env var >
   selected profile > project-local `./clickhouse-tool.toml` > user
   `~/.config/clickhouse-tool/config.toml` > built-in defaults.
-- Copy `config.example.toml` to get started; it ships a `pilot` (native,
-  port 9000) and `pilot-http` (HTTP, port 8123) profile pointed at the same
+- Copy `config.example.toml` to get started; it ships a `local` (native,
+  port 9000) and `local-http` (HTTP, port 8123) profile pointed at the same
   cluster, with credentials resolved lazily from AWS SSM (`user`/`password`
   as `{ ssm = "<path>" }`).
 - Secrets are resolved lazily — only verbs that actually connect touch SSM.

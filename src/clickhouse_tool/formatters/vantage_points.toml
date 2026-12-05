@@ -3,9 +3,10 @@
 # An address not listed shows the last 4 digits of the address.
 # These entries only illustrate the format. Put your own in ~/.config/clickhouse-tool/tables/vantage_points.toml
 # (or in the directory named by CLICKHOUSE_TOOL_TABLES_DIR); its keys add to or replace the ones here.
-"192.0.2.1" = "🌐"  # firewall, gateway to the internet
-"192.0.2.2" = "🔗2"  # switch; emoji plus the last digit of the address
-"192.0.2.3" = "🔗3"  # switch
+
+"192.0.2.1" = "🌐" # firewall, gateway to the internet
+"192.0.2.2" = "🔗2" # switch; emoji plus the last digit of the address
+"192.0.2.3" = "🔗3" # switch
 
 # Emoji to the short name `flows -f table` shows in its legend line.
 [names]

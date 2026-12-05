@@ -37,11 +37,11 @@ def test_no_parameter_store_call_is_attempted(monkeypatch: pytest.MonkeyPatch) -
 
 def test_every_field_shows_its_source_layer(monkeypatch: pytest.MonkeyPatch) -> None:
 
-    resolved = ResolvedProfile(active_profile="pilot", sources={"host": "profile: pilot"})
+    resolved = ResolvedProfile(active_profile="local", sources={"host": "profile: local"})
     monkeypatch.setattr(wiring, "load_profile", lambda _p, **_k: resolved)
     result = runner.invoke(app, ["config"])
     payload = json.loads(result.stdout)
-    assert payload["sources"]["host"] == "profile: pilot"
+    assert payload["sources"]["host"] == "profile: local"
 
 
 def test_secret_fields_show_shape_description_only(monkeypatch: pytest.MonkeyPatch) -> None:

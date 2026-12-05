@@ -34,6 +34,10 @@ Three more keys do the same for `logs --replay`: `log_delay` (a duration) for `-
 (seconds, above 0) for `--interval`, and `log_slowdown` (`N`, `1/N` or `aR`) for `--slowdown`.
 They apply only with `--replay`; a flag still wins.
 
+The keys `log_fetch_slice`, `log_buffer`, `log_buffer_rows` and `log_max_lag` (and the same four
+with `flow_`) set `--fetch-slice`, `--buffer`, `--buffer-rows` and `--max-lag` for `--replay`.
+Order: the flag, then the key, then the built-in default.
+
 ## Commands
 
 `logs` queries log rows. Filters: `--host/-h`, `--service`, `--namespace`
@@ -73,7 +77,8 @@ time column still shows the event `Timestamp`. A terminal gets one dim stderr li
 start time, delay and speed.
 
 `--slowdown` takes `N` or `1/N` (`N` of 1 or more: 1/N speed, falls behind real time) or
-`aR` (`R` above 0: real-time clock, at most `R` rows a second). Skipped rows are summed into one note per `--skip-note-every` seconds (default 15; 0 prints none). `--buffer SECONDS` (default 300, 5 or more) sets the look-ahead; the buffer holds at most 200000 rows. Slow motion needs recorded
+`aR` (`R` above 0: every row in order, at most `R` rows a second; see "Adaptive replay" under
+Flows). `--buffer SECONDS` (default 300, 5 or more) sets the look-ahead. Slow motion needs recorded
 rows, so `--slowdown` without `--replay` replays from 5 minutes back. `-t` sets the
 start-back when `--delay` is not given; both together are rejected, and `--delay` alone
 needs `--replay` or `--slowdown`.
@@ -164,7 +169,7 @@ exporter's cycle, can still print alone. `--no-collapse` turns off the repeat li
 the late pairing. With `--replay` flows pair on the fetch side, before the replay buffer: a
 flow waits in the fetcher until the fetched time passes its window (a reverse in the next fetch
 still pairs), then enters the buffer as one row. The buffer, the skip counts and the `--slowdown aR`
-limit of R rows a second all count a merged pair once, so a slowdown skips whole conversations
+limit of R rows a second all count a merged pair once, so a drop removes whole conversations
 and not halves. The window default is 1/4 of `--interval`, at least 1 s; `--pair-hold` and the 60 s memory do not apply;
 a flow with no reverse in the window is passed on alone. One-shot queries merge within
 the window of start times. `--no-pair` turns pairing off, and `json`, `ndjson` and `toon` are
@@ -290,8 +295,9 @@ seconds (default 5, 1 or more, never above `--interval`), oldest first, with no 
 condition. A slice that returns the 5000-row cap is halved and fetched again, down to one
 second, which is then paged after its last row, so no row is skipped. Pairing runs per
 slice. The fetcher reads only recorded data (2 s settle) and runs while the buffer holds
-under `--buffer` seconds of display time (default 300); it stops at 120% of that and resumes below it. The first slice starts at
-`now() - --delay` and is fetched at once. Rows wait in a buffer of at most 200000 rows. The
+under `--buffer` seconds of display time (default 300); it stops at 120% of that and resumes below it
+(`aR` differs, see below). The first slice starts at
+`now() - --delay` and is fetched at once. With a fixed speed, rows wait in a buffer of at most 200000 rows. The
 main thread shows each row at its deadline (late rows catch up in one write, no drift); the rows of one replay second share that second
 evenly, and the first row shows as soon as it arrives. A slow query does not stall the
 display while the buffer holds rows. If it runs dry, one dim stderr line `buffer empty,
@@ -299,15 +305,22 @@ waiting for data` prints per stall. A row loaded after its window was fetched is
 once a minute a count of such rows loaded in the last 70 s prints on stderr, `*** N rows
 arrived after their playback time and were skipped ***`.
 
-Logs that arrive in bursts are spread over the replay seconds (at most 30 s per burst). Under
-`--slowdown aR` a burst plays at `R` rows a second and the rows shown are an even sample of
-the burst, not its oldest rows.
+Adaptive replay (`--slowdown aR`). The display prints the buffered rows oldest first, at most
+`R` a second, and never a row newer than `now() - --delay`. A row is not dropped for being over
+the rate. The fetcher reads every row up to that point, whatever the display does. Past it, the
+fetcher reads ahead for `--buffer` seconds, until the rows not yet due fill a quarter of the
+buffer. `--buffer-rows N` (default 100000, 100 or more) sets the buffer capacity; at 75% of it
+the oldest half of the rows drops, with one marker line,
+`[N rows skipped, HH:MM:SS to HH:MM:SS: buffer 75% full]`. A merged flow pair counts as one row.
+A capacity near the 5000-row fetch page can drop rows that are not yet due, which leaves pauses.
+A fetch outage skips no window: the fetcher reads it after the connection returns.
 
-`--max-lag SECONDS` (replay): when playback is more than that behind the delayed clock, it
-jumps to current data and drops the backlog, with a `[replay reset: jumped ...]` line. Default
-120 with `--slowdown aR`, off otherwise; 0 never jumps. After a fetch outage that leaves the
-fetch cursor that far behind, the fetcher jumps too and prints `[fetch resumed after N outage,
-window A to B not fetched]`.
+`--max-lag SECONDS` (replay) is off by default; 0 is off. With `aR`, when the oldest buffered
+row is more than that behind `now() - --delay`, the oldest half drops, again if needed, with one
+marker ending `over --max-lag]`. With a fixed speed, playback that far behind jumps to current
+data and drops the backlog, with a `[replay reset: jumped ...]` line; after a fetch outage that
+leaves the fetch cursor that far behind, the fetcher jumps too and prints
+`[fetch resumed after N outage, window A to B not fetched]`.
 
 `--reconnect-cap SECONDS` (`--follow` and `--replay`, default 180): how long to keep retrying a
 lost connection, with exponential backoff of 1 s doubling to 30 s with about 20% jitter. A
@@ -321,12 +334,10 @@ query is limited to 90 s; one that runs longer is dropped and retried like a los
 - `N` or `1/N` (`N` of 1 or more, default 1): a replay second lasts `N` real seconds, so
   `4` shows a quarter of the rate. The replay falls behind real time and skips nothing.
   When the buffer holds 3000 rows the fetcher stops; it resumes below 1500.
-- `aR` (`a5`, `A10`, `a2.5`; `R` above 0): the clock keeps pace with real time but the
-  display shows at most `R` rows a second. The fetcher never stops. Above 3000 buffered rows
-  the oldest are dropped until 1000 remain, and one line marks the gap in the stream,
-  `[NN rows skipped, HH:MM:SS to HH:MM:SS]` (local time of the dropped rows). On a terminal
-  table it is a dim stdout line; with `json`, `ndjson`, `toon` or a pipe it goes to stderr
-  only. At exit stderr gets `replay skipped NN rows in total` if any were dropped.
+- `aR` (`a5`, `A10`, `a2.5`; `R` above 0): the clock keeps pace with real time and the
+  display prints every row in order, at most `R` a second (see "Adaptive replay" above). On a
+  terminal table a drop marker is a dim stdout line; with `json`, `ndjson`, `toon` or a pipe it
+  goes to stderr only. At exit stderr gets `replay skipped NN rows in total` if any were dropped.
 
 With a slowdown a terminal also gets one dim stderr line every 5 real minutes,
 `replay lag +7m (playing 10:12:30, 32m behind now, started 25m behind)`. The banner names
@@ -463,7 +474,7 @@ clickhouse-tool metrics rate system.disk.operation_time --per system.disk.operat
 
 ## CloudTrail
 
-`cloudtrail` lists AWS CloudTrail events stored as logs (`log.source` = `aws.cloudtrail`),
+`cloudtrail` lists AWS CloudTrail events stored as logs (`log.source` = `cloudtrail` or `aws.cloudtrail`),
 newest first: time (UTC), event (`service:method`), principal (last ARN segment), resources,
 region, source address and error code. Filters: `--instance ID` (in `aws.resources` or the
 request parameters), `--principal TEXT` (in `aws.principal.arn`), `--method NAME` (`%` makes it
@@ -575,7 +586,7 @@ transaction; `--follow` and `--replay` send one `cli.poll` or
 `db.query`.
 
 Events (`cli.stall`, `cli.purge`, `cli.skip`, `cli.reset`, `cli.fetch_gap`, `cli.reconnect`) mark buffer
-runs dry, purges, skip notes, replay resets, fetch outage jumps and reconnect outcomes. `cli.play`
+runs dry, purges, drop markers, replay resets, fetch outage jumps and reconnect outcomes. `cli.play`
 once a minute sums up playback. Every event carries the tags `run_id`, `profile`, `delay`,
 `slowdown`, `interval` and `fetch_slice`.
 

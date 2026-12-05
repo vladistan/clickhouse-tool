@@ -11,6 +11,7 @@ import sys
 import pytest
 from typer.testing import CliRunner
 
+from clickhouse_tool import __version__
 from clickhouse_tool.cli import wiring
 from clickhouse_tool.cli.main import app
 from clickhouse_tool.core.errors import ConfigError
@@ -94,3 +95,10 @@ def test_unexpected_error_exits_1_with_no_traceback(monkeypatch: pytest.MonkeyPa
     with pytest.raises(SystemExit) as exc_info:
         main_module.run()
     assert exc_info.value.code == 1
+
+
+def test_version_option_prints_the_version() -> None:
+    result = CliRunner().invoke(app, ["--version"])
+
+    assert result.exit_code == 0
+    assert result.output == f"clickhouse-tool {__version__}\n"

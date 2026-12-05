@@ -4,7 +4,7 @@
 # ~/.config/clickhouse-tool/config.toml (user-level). Project-local wins
 # on any field present in both.
 
-default_profile = "pilot" # never "default"
+default_profile = "local" # never "default"
 default_format = "toon"
 default_window = "2h"
 default_timezone = "local" # "local", "UTC", or any IANA zone name
@@ -20,7 +20,7 @@ host = 16
 source = 14
 service = 18
 
-[profiles.pilot]
+[profiles.local]
 host = "clickhouse.example.com"
 port = 9000
 aws_profile = "my-aws-profile" # AWS profile for this profile's SSM lookups
@@ -32,18 +32,23 @@ logs_table = "otel_logs"
 flow_table = "flowlogs.flow_log" # table read by `flows`: "database.table", or a bare name in `database`
 connect_timeout = 10
 query_timeout = 60
-store_label = "ClickStack" # optional; shown after the profile name in the header
+store_label = "ClickHouse" # optional; shown after the profile name in the header
+# `flows --replay` only; the same keys with `log_` set `logs --replay`.
+# flow_fetch_slice = 5 # --fetch-slice: longest span of one fetch in seconds; 1 or more
+# flow_buffer = 300 # --buffer: seconds fetched ahead of the display; 5 or more
+# flow_buffer_rows = 100000 # --buffer-rows: capacity with --slowdown aR; 100 or more
+# flow_max_lag = 600 # --max-lag: seconds; 0 or unset is off, else 5 or more
 # `flows --replay` / `--follow` defaults; a command-line flag wins, then these, then 4h and 10 s.
 flow_delay = "25m" # how far behind real time --replay plays; a duration like -t. A source that stamps flows ~19 min late needs about 25m; a store that loads in batches needs more, such as "4h"
 flow_interval = 3 # seconds between polls for --follow and --replay; a number > 0
 
-[profiles.pilot.password]
+[profiles.local.password]
 ssm = "/example/clickhouse/password"
 
-[profiles.pilot.user]
+[profiles.local.user]
 ssm = "/example/clickhouse/username"
 
-[profiles.pilot-http] # HTTP-transport variant of the same pilot
+[profiles.local-http] # HTTP-transport variant of the same store
 host = "clickhouse.example.com"
 port = 8123
 transport = "http"
@@ -53,8 +58,8 @@ logs_table = "otel_logs"
 connect_timeout = 10
 query_timeout = 60
 
-[profiles.pilot-http.password]
+[profiles.local-http.password]
 ssm = "/example/clickhouse/password"
 
-[profiles.pilot-http.user]
+[profiles.local-http.user]
 ssm = "/example/clickhouse/username"

@@ -15,7 +15,9 @@ _TABLE = "otel.otel_logs"
 def test_the_log_source_filter_comes_first_then_the_time_window() -> None:
     statement = build_cloudtrail(CloudtrailQuery(), _TABLE)
     where = statement.sql.split(" WHERE ", 1)[1]
-    assert where.startswith("LogAttributes['log.source'] = 'aws.cloudtrail' AND Timestamp >= now()")
+    assert where.startswith(
+        "LogAttributes['log.source'] IN ('cloudtrail', 'aws.cloudtrail') AND Timestamp >= now()"
+    )
     assert statement.sql.endswith("ORDER BY Timestamp DESC LIMIT %(limit)s")
     assert statement.params == {"limit": 100, "tr_count": 24}
 

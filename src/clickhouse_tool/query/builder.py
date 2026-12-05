@@ -1003,7 +1003,7 @@ def build_flows_window(
 ) -> SqlStatement:
     """Replay poll: flows that started in ``[window[0], window[1])`` epoch seconds, oldest first.
 
-    ``after`` is the last row's cursor columns when a full page was returned; the next page
+    ``after`` is the last row's cursor columns after a full page; the next page
     resumes after it inside the same window.
     """
     clauses, params = _flow_clauses(query)

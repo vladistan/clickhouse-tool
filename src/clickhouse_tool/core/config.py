@@ -16,11 +16,18 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     SecretStr,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
 
-from clickhouse_tool.cli.replay import parse_slowdown
+from clickhouse_tool.cli.replay import (
+    check_buffer,
+    check_buffer_rows,
+    check_fetch_slice,
+    check_max_lag,
+    parse_slowdown,
+)
 from clickhouse_tool.core.errors import ConfigError
 from clickhouse_tool.query.timerange import parse_time_range
 
@@ -114,10 +121,74 @@ class Profile(BaseModel):
     flow_delay: str | None = None
     flow_interval: float | None = None
     flow_slowdown: str | None = None
+    flow_buffer_rows: int | None = None
+    flow_max_lag: float | None = None
+    flow_fetch_slice: int | None = None
+    flow_buffer: float | None = None
     log_delay: str | None = None
     log_interval: float | None = None
     log_slowdown: str | None = None
+    log_buffer_rows: int | None = None
+    log_max_lag: float | None = None
+    log_fetch_slice: int | None = None
+    log_buffer: float | None = None
     store_label: str | None = None
+
+    @field_validator("flow_buffer_rows", "log_buffer_rows", mode="before")
+    @classmethod
+    def _check_buffer_rows(cls, value: Any, info: ValidationInfo) -> Any:
+        if value is None:
+            return None
+        try:
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ConfigError("not an integer")
+            check_buffer_rows(value)
+        except ConfigError:
+            msg = f"{info.field_name} must be a whole number of rows, 100 or more, got {value!r}"
+            raise ValueError(msg) from None
+        return value
+
+    @field_validator("flow_max_lag", "log_max_lag", mode="before")
+    @classmethod
+    def _check_max_lag(cls, value: Any, info: ValidationInfo) -> Any:
+        if value is None:
+            return None
+        try:
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                raise ConfigError("not a number")
+            check_max_lag(value)
+        except ConfigError:
+            msg = f"{info.field_name} must be 0 or 5 or more seconds, got {value!r}"
+            raise ValueError(msg) from None
+        return float(value)
+
+    @field_validator("flow_fetch_slice", "log_fetch_slice", mode="before")
+    @classmethod
+    def _check_fetch_slice(cls, value: Any, info: ValidationInfo) -> Any:
+        if value is None:
+            return None
+        try:
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ConfigError("not an integer")
+            check_fetch_slice(value)
+        except ConfigError:
+            msg = f"{info.field_name} must be a whole number of seconds, 1 or more, got {value!r}"
+            raise ValueError(msg) from None
+        return value
+
+    @field_validator("flow_buffer", "log_buffer", mode="before")
+    @classmethod
+    def _check_buffer(cls, value: Any, info: ValidationInfo) -> Any:
+        if value is None:
+            return None
+        try:
+            if isinstance(value, bool) or not isinstance(value, int | float):
+                raise ConfigError("not a number")
+            check_buffer(value)
+        except ConfigError:
+            msg = f"{info.field_name} must be 5 or more seconds, got {value!r}"
+            raise ValueError(msg) from None
+        return float(value)
 
     @field_validator("flow_delay", mode="before")
     @classmethod
@@ -263,9 +334,17 @@ class ResolvedProfile(BaseModel):
     flow_delay: str | None = None
     flow_interval: float | None = None
     flow_slowdown: str | None = None
+    flow_buffer_rows: int | None = None
+    flow_max_lag: float | None = None
+    flow_fetch_slice: int | None = None
+    flow_buffer: float | None = None
     log_delay: str | None = None
     log_interval: float | None = None
     log_slowdown: str | None = None
+    log_buffer_rows: int | None = None
+    log_max_lag: float | None = None
+    log_fetch_slice: int | None = None
+    log_buffer: float | None = None
     store_label: str | None = None
     active_profile: str | None = None
     sources: dict[str, str] = {}

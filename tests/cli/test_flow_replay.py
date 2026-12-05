@@ -46,7 +46,7 @@ def _stamp(epoch: int) -> str:
 
 
 class _Table:
-    """Flow rows by start epoch; answers a window statement like the database would."""
+    """Flow rows by start epoch; answers a window statement as the database does."""
 
     def __init__(self, fake: _Time, starts: list[int], polls: int) -> None:
         self._fake = fake

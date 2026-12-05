@@ -61,3 +61,35 @@ def test_invalid_values_name_the_profile_and_the_key(tmp_path: Path, line: str, 
 
     assert "profiles.lab" in str(caught.value)
     assert key in str(caught.value)
+
+
+@pytest.mark.parametrize("prefix", ["log", "flow"])
+def test_buffer_keys_are_read_for_logs_and_flows(tmp_path: Path, prefix: str) -> None:
+    keys = {"buffer_rows": 5000, "max_lag": 0, "fetch_slice": 3, "buffer": 60}
+    body = "".join(f"{prefix}_{name} = {value}\n" for name, value in keys.items())
+
+    lab = resolve_profile(_load(tmp_path, f"[profiles.lab]\n{body}"), "lab")
+
+    assert {name: getattr(lab, f"{prefix}_{name}") for name in keys} == keys
+
+
+@pytest.mark.parametrize("prefix", ["log", "flow"])
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("buffer_rows", "99"),
+        ("buffer_rows", "100.5"),
+        ("buffer_rows", "true"),
+        ("max_lag", "2"),
+        ("max_lag", '"120"'),
+        ("fetch_slice", "0"),
+        ("fetch_slice", "1.5"),
+        ("buffer", "4"),
+        ("buffer", '"60"'),
+    ],
+)
+def test_invalid_buffer_keys_are_rejected(
+    tmp_path: Path, prefix: str, name: str, value: str
+) -> None:
+    with pytest.raises(ConfigError, match=f"{prefix}_{name}"):
+        _load(tmp_path, f"[profiles.lab]\n{prefix}_{name} = {value}\n")

@@ -249,11 +249,11 @@ class _Shown:
 
 def _rated(count: int) -> Buffer:
     buffer = Buffer(purge=True, tz="UTC")
-    buffer.add([Item(float(n // 5), _COLS, (f"m{n}",)) for n in range(count)])
+    buffer.add([Item(float(_BASE + n // 5), _COLS, (f"m{n}",)) for n in range(count)])
     return buffer
 
 
-def test_a_late_tick_prints_the_oldest_due_rows_together_and_skips_the_rest(
+def test_a_late_adaptive_tick_stays_at_the_rate_and_skips_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     writes: list[list[str]] = []
@@ -261,17 +261,11 @@ def test_a_late_tick_prints_the_oldest_due_rows_together_and_skips_the_rest(
     fake, buffer = _Time(), _rated(20)
     player = _player(buffer, fake, Slowdown(adaptive=True, value=5.0))
     player.step()
-    assert len(writes) == 1
-
-    assert buffer.skipped == 4  # m1..m4 were due with m0 and over its credit
-
-    fake.elapsed = 1.0  # a stall of 0.8 s: the 5 rows of second 1 print in one write
+    fake.elapsed = 3.0
     player.step()
-    assert writes[-1] == ["m5", "m6", "m7", "m8", "m9"]
 
-    fake.elapsed = 2.0
-    player.step()
-    assert [t for t, _ in player._formatter.shown][-1] == 2.0  # type: ignore[attr-defined]
+    assert writes == [["m0"], ["m1"]]
+    assert buffer.skipped == 0
 
 
 def test_fixed_rows_keep_their_deadlines_after_a_stall() -> None:
@@ -301,7 +295,7 @@ def test_starved_ticks_count_an_empty_buffer_with_data_due() -> None:
     fake.elapsed = 2.0
     buffer.covered = 0.0
     assert player._starved() is True
-    buffer.covered = 100.0
+    buffer.covered = float(_BASE + 100)
     assert player._starved() is False
 
     stats.sample(0, True)
@@ -384,10 +378,14 @@ def test_a_report_is_sent_once_a_minute_with_the_stutter_tag(
 
 
 def _run_adaptive(
-    rate: int, seconds: float, speed: float = 5.0, blocked: tuple[float, float] = (0.0, 0.0)
+    rate: int,
+    seconds: float,
+    speed: float = 5.0,
+    blocked: tuple[float, float] = (0.0, 0.0),
+    capacity: int = 100_000,
 ) -> tuple[_Shown, Buffer, PlayStats, int]:
     """Drive fetcher and player on one fake clock the way the threads do, ticks of at most 0.25 s."""
-    fake, buffer = _Time(), Buffer(purge=True, tz="UTC")
+    fake, buffer = _Time(), Buffer(purge=True, tz="UTC", capacity=capacity)
     stats = PlayStats(enabled=True, now=fake.now, period=1 / speed)
     slowdown = Slowdown(adaptive=True, value=speed)
     fetcher = _fetcher(_Rows(rate), fake, buffer, slice_s=5, pace=1.0)
@@ -399,7 +397,7 @@ def _run_adaptive(
         wait = player.step()
         buffer.playing = player._playing()
         playing = buffer.playing
-        future = buffer.future_rows(playing)
+        future = 0 if playing is None else buffer.future_rows(playing)
         stats.sample(len(buffer), False, due=len(buffer) - future)
         fake.elapsed += min(wait if wait is not None else 0.25, 0.25)
         peak = max(peak, future)
@@ -411,31 +409,29 @@ def test_a_high_rate_adaptive_run_prints_r_rows_every_second_without_a_long_gap(
 
     times = [t for t, _ in shown.shown]
     first = times[0]
-    steady = [t for t in times if t >= first]
-    gaps = [b - a for a, b in itertools.pairwise(steady)]
+    gaps = [b - a for a, b in itertools.pairwise(times)]
     assert max(gaps) <= 1.5 * 0.2 + 0.25
     window = [t for t in times if first + 20 <= t < first + 120]
     assert 4.5 * 100 <= len(window) <= 5.5 * 100
-    assert buffer.skipped > 0
+    names = [int(name[1:]) for _, name in shown.shown]
+    assert names == list(range(names[0], names[0] + len(names)))
+    assert buffer.skipped == 0
     assert stats.summary()["idle_with_future_ticks"] == 0
 
 
-def test_a_high_rate_look_ahead_stays_inside_the_row_cap() -> None:
-    *_, peak = _run_adaptive(100, 130.0)
+def test_a_high_rate_look_ahead_stays_inside_a_quarter_of_the_capacity() -> None:
+    *_, peak = _run_adaptive(100, 130.0, capacity=8000)
 
-    assert peak <= player_module.BUFFER_CAP
+    assert peak <= 2000 + 5 * 100
 
 
-def test_the_future_budget_shrinks_with_the_due_backlog() -> None:
-    fake, buffer = _Time(), Buffer(purge=True, tz="UTC")
-    fetcher = _fetcher(_Rows(1), fake, buffer, pace=1.0)
-    buffer.playing = 100.0
-    buffer.add([Item(float(n), _COLS, (f"m{n}",)) for n in range(2900)])
-    buffer.covered = float(_BASE) + 5
+def test_rows_up_to_the_delayed_clock_are_fetched_whatever_the_buffer_holds() -> None:
+    fake, buffer = _Time(), Buffer(purge=True, tz="UTC", capacity=100)
+    fetcher = _fetcher(_Rows(100), fake, buffer, slice_s=5)
+    fetcher.step()
+    fake.elapsed = 60.0
 
-    assert buffer.due_rows(100.0) == 101
-    assert buffer.future_rows(100.0) == 2799
-    assert fetcher._backed_off() is True
+    assert fetcher._backed_off() is False
 
 
 def test_a_low_rate_adaptive_run_prints_every_row_on_time() -> None:
@@ -546,16 +542,14 @@ def test_a_short_gap_sends_no_stall() -> None:
 
 def test_a_purge_sends_its_event_outside_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     marks = _capture_marks(monkeypatch)
-    buffer = Buffer(purge=True, tz="UTC")
-    buffer.playing = 1e9
+    buffer = Buffer(purge=True, tz="UTC", capacity=100)
 
-    buffer.add([Item(float(n), _COLS, (f"m{n}",)) for n in range(player_module.BUFFER_CAP + 1)])
+    buffer.add([Item(float(n), _COLS, (f"m{n}",)) for n in range(80)])
 
     assert [op for op, _ in marks] == ["cli.purge"]
     data = marks[0][1]
-    assert data["rows_dropped"] == player_module.BUFFER_CAP + 1 - player_module.PURGE_KEEP
-    assert data["depth_before"] == player_module.BUFFER_CAP + 1
-    assert data["depth_after"] == player_module.PURGE_KEEP
+    assert (data["rows_dropped"], data["depth_before"], data["depth_after"]) == (40, 80, 40)
+    assert data["reason"] == "buffer 75% full"
 
 
 def test_backpressure_and_play_minute_fields_are_reported() -> None:
@@ -582,9 +576,10 @@ def test_backpressure_and_play_minute_fields_are_reported() -> None:
 
 
 def test_the_buffer_fills_300_s_ahead_at_100_rows_a_second_without_a_purge() -> None:
-    *_, peak = _run_adaptive(100, 60.0)
+    _, buffer, _, peak = _run_adaptive(100, 60.0, capacity=200_000)
 
     assert 0.95 * 300 * 100 <= peak <= 1.2 * 300 * 100 + 5 * 100
+    assert buffer.skipped == 0
 
 
 def test_the_first_line_prints_while_the_buffer_is_far_from_full() -> None:
@@ -597,17 +592,6 @@ def test_the_first_line_prints_while_the_buffer_is_far_from_full() -> None:
 
     assert player._formatter.shown  # type: ignore[attr-defined]
     assert buffer.covered - float(_BASE + 1800 - 1800) < 300
-
-
-def test_the_row_cap_cuts_the_look_ahead_short_and_is_reported(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(player_module, "BUFFER_CAP", 2000)
-
-    *_, peak = _run_adaptive(100, 60.0)
-
-    assert peak <= 2000 + 5 * 100
-    assert peak >= 2000 - 5 * 100
 
 
 def test_the_cap_hit_and_the_fetch_figures_reach_the_report() -> None:

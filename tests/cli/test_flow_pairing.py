@@ -293,7 +293,7 @@ class _Window(Replay):
 
 
 class _Noting(PairingFlowFormatter):
-    """Signals when it has been given a row."""
+    """Signals when it receives a row."""
 
     shown = threading.Event()
 
@@ -650,6 +650,7 @@ def test_adaptive_replay_pairs_before_the_purge_and_counts_conversations() -> No
     wall, client, buffer, fetcher, player, sizes, notes = _rig(
         rows, Slowdown(adaptive=True, value=1.0), 1.0
     )
+    buffer.capacity = 2000
     while wall.elapsed < 60:
         for _ in range(100):
             if fetcher.step() > 0:
@@ -659,7 +660,6 @@ def test_adaptive_replay_pairs_before_the_purge_and_counts_conversations() -> No
 
     conversations = client.queries * 5 * per_second
     left = len(buffer) + len(fetcher._pending) + len(fetcher._carry) + (player._held is not None)
-    skipped_in_notes = sum(int(n.split()[0].lstrip("[")) for n in notes)
     assert sizes
     assert set(sizes) == {2}
     assert len(sizes) <= 61

@@ -1,4 +1,4 @@
-"""Tests for the start-up message shown while SSM credentials are fetched."""
+"""Tests for the start-up message shown during the SSM credential fetch."""
 
 from __future__ import annotations
 

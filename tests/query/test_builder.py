@@ -49,7 +49,7 @@ _TABLE = "otel.otel_logs"
 
 def test_logs_intent_produces_statement_with_no_user_values_in_sql() -> None:
     filters = Filters(
-        host="firewall7",
+        host="web1",
         service="api",
         namespace="prod",
         search="refused",
@@ -63,12 +63,12 @@ def test_logs_intent_produces_statement_with_no_user_values_in_sql() -> None:
     for value in statement.params.values():
         if isinstance(value, str):
             assert value not in statement.sql
-    assert "firewall7" in statement.params.values()
+    assert "web1" in statement.params.values()
     assert "api" in statement.params.values()
 
 
 def test_logs_default_page_is_twenty_rows() -> None:
-    intent = LogsIntent(filters=Filters(host="firewall7"))
+    intent = LogsIntent(filters=Filters(host="web1"))
 
     statement = build_logs(intent, _TABLE)
 
@@ -76,7 +76,7 @@ def test_logs_default_page_is_twenty_rows() -> None:
 
 
 def test_logs_explicit_size_overrides_the_default() -> None:
-    intent = LogsIntent(filters=Filters(host="firewall7"), limit=500)
+    intent = LogsIntent(filters=Filters(host="web1"), limit=500)
 
     statement = build_logs(intent, _TABLE)
 
@@ -84,7 +84,7 @@ def test_logs_explicit_size_overrides_the_default() -> None:
 
 
 def test_logs_since_orders_ascending_and_binds_the_cursor() -> None:
-    intent = LogsIntent(filters=Filters(host="firewall7", time_range="15m"))
+    intent = LogsIntent(filters=Filters(host="web1", time_range="15m"))
 
     statement = build_logs_since(intent, _TABLE, since="2026-01-01 00:00:00")
 
@@ -142,7 +142,7 @@ def test_facet_intent_limit_default_is_two_hundred_by_deliberate_user_decision()
 
 
 def test_count_intent_has_no_order_by_and_no_limit() -> None:
-    logs_intent = LogsIntent(filters=Filters(host="firewall7"))
+    logs_intent = LogsIntent(filters=Filters(host="web1"))
     count_intent = CountIntent.from_logs_intent(logs_intent)
 
     statement = build_count(count_intent, _TABLE)
@@ -153,7 +153,7 @@ def test_count_intent_has_no_order_by_and_no_limit() -> None:
 
 
 def test_count_intent_is_built_not_rewritten_from_logs_sql() -> None:
-    logs_intent = LogsIntent(filters=Filters(host="firewall7"), sort="ts:desc", limit=10)
+    logs_intent = LogsIntent(filters=Filters(host="web1"), sort="ts:desc", limit=10)
     count_intent = CountIntent.from_logs_intent(logs_intent)
 
     logs_statement = build_logs(logs_intent, _TABLE)
@@ -332,7 +332,7 @@ def test_metric_values_orders_oldest_first_with_a_default_limit() -> None:
     statement = build_metric_values(query, (_GAUGE,))
 
     assert "ORDER BY ts ASC LIMIT %(limit)s" in statement.sql
-    assert f"{_HOST_COALESCE} = %(host)s" in statement.sql
+    assert f"splitByChar('.', {_HOST_COALESCE})[1] = %(host)s" in statement.sql
     assert statement.params["host"] == "fw7"
     assert statement.params["limit"] == 1000
 
@@ -373,7 +373,7 @@ def test_metric_values_host_falls_back_to_the_resource_attribute_without_a_host_
 
     assert "HostName" not in statement.sql
     assert "ResourceAttributes['host.name'] AS host" in statement.sql
-    assert "ResourceAttributes['host.name'] = %(host)s" in statement.sql
+    assert "splitByChar('.', ResourceAttributes['host.name'])[1] = %(host)s" in statement.sql
 
 
 def test_metric_values_mixed_tables_use_each_tables_own_host_expression() -> None:
@@ -546,7 +546,7 @@ def test_tables_list_binds_the_database_and_names_every_system_table() -> None:
 
 
 def test_logs_binds_the_intent_timezone_for_narrow_projection() -> None:
-    intent = LogsIntent(filters=Filters(host="firewall7"), tz="America/New_York")
+    intent = LogsIntent(filters=Filters(host="web1"), tz="America/New_York")
     statement = build_logs(intent, _TABLE)
     assert statement.params["tz"] == "America/New_York"
     assert "%(tz)s" in statement.sql

@@ -69,7 +69,9 @@ _DEFAULT_LATEST_WINDOW = "15m"
 _DEFAULT_SERIES_WINDOW = "1h"
 _DEFAULT_RATE_WINDOW = "15m"
 _NAME_ARG = typer.Argument(..., help="Exact metric name, or a dotted stem matching every child")
-_HOST_OPT = typer.Option(None, "--host", "-h", help="Filter by host name")
+_HOST_OPT = typer.Option(
+    None, "--host", "-h", help="Filter by host name; a short name matches any domain"
+)
 _SERVICE_OPT = typer.Option(None, "--service", help="Filter by service name")
 _TIME_RANGE_OPT = typer.Option(
     None, "-t", "--time-range", help="Time window, e.g. 15m, 2h, 1d (default: 2h)"
@@ -513,8 +515,8 @@ def series(
 ) -> None:
     """Attribute values of one metric: how many series carry each and when each was last seen.
 
-    A series is one metric, host, service and attribute set. Samples that lack the attribute
-    are skipped. Example: metrics series zfs.dataset.used --by dataset --per-host
+    A series is one metric, host, service and attribute set. The command skips samples
+    that lack the attribute. Example: metrics series zfs.dataset.used --by dataset --per-host
     """
     setup_logging(verbose)
     window = resolve_window(time_range, since) or _DEFAULT_SERIES_WINDOW
@@ -552,8 +554,8 @@ def rate(
 ) -> None:
     """Delta and rate of a counter over the window, or the ratio of two counters' deltas.
 
-    Each series steps sample to sample. A step down is a counter reset: that interval and its
-    seconds are dropped. delta is the sum of kept steps; rate = delta / kept seconds, per
+    Each series steps sample to sample. A step down is a counter reset: the command drops that
+    interval and its seconds. delta is the sum of kept steps; rate = delta / kept seconds, per
     second. With --per, ratio = delta(NAME) / delta(PER) over the same groups, blank when
     delta(PER) is 0. Example: metrics rate system.disk.operation_time --per
     system.disk.operations --by device (seconds per operation).

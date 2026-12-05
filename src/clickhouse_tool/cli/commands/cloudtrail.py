@@ -1,4 +1,4 @@
-"""The `cloudtrail` verb: AWS CloudTrail events that were shipped as logs."""
+"""The `cloudtrail` verb: AWS CloudTrail events that arrive as logs."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def cloudtrail(
 ) -> None:
     """AWS CloudTrail events, newest first: time (UTC), event, principal, resources, error.
 
-    Reads logs with log.source aws.cloudtrail. Principal is the last segment of the ARN.
+    Reads log.source cloudtrail or aws.cloudtrail. Principal is the last segment of the ARN.
     Event is service:method. Region and source address come from the event.
     """
     setup_logging(verbose)

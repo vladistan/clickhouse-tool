@@ -142,9 +142,10 @@ def test_error_names_every_failed_field_when_multiple() -> None:
 
 
 def test_config_command_never_triggers_ssm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The `config` command must be able to describe a profile with unresolved
-    SSM refs without ever importing boto3 or opening a network connection --
-    it simply never calls materialise_secrets."""
+    """The `config` command describes a profile with unresolved SSM refs.
+
+    It never calls materialise_secrets, so it needs no boto3 or network.
+    """
     profile = ResolvedProfile(password=SsmRef(ssm="/a/password"))
     # Not calling materialise_secrets at all is the contract; assert the
     # profile is fully usable for display purposes without it.

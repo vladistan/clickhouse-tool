@@ -778,6 +778,42 @@ def test_a_profile_delay_does_not_make_logs_need_replay(
     assert "--delay needs --replay" in str(result.exception)
 
 
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (["--replay"], (5000, 60.0, 3, 90.0)),
+        (
+            [
+                "--replay",
+                "--buffer-rows",
+                "200",
+                "--max-lag",
+                "0",
+                "--fetch-slice",
+                "2",
+                "--buffer",
+                "9",
+            ],
+            (200, 0.0, 2, 9.0),
+        ),
+        (["--slowdown", "a5"], (100_000, None, 5, 300.0)),
+    ],
+)
+def test_replay_buffer_settings_come_from_flag_then_key_then_default(
+    replay_run: dict[str, object],
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    expected: tuple[object, ...],
+) -> None:
+    _lab(monkeypatch, log_buffer_rows=5000, log_max_lag=60.0, log_fetch_slice=3, log_buffer=90.0)
+
+    result = runner.invoke(app, ["logs", *args])
+
+    assert result.exit_code == 0, result.stdout
+    names = ("buffer_rows", "max_lag", "slice_s", "buffer_s")
+    assert tuple(replay_run[name] for name in names) == expected
+
+
 def test_logs_help_names_the_profile_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COLUMNS", "250")
     monkeypatch.setenv("NO_COLOR", "1")

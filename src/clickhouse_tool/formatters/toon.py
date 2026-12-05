@@ -1,4 +1,4 @@
-"""Hand-rolled TOON encoder, matching the invoice-tool dialect.
+"""Hand-rolled TOON encoder for result tables.
 
 Name-count-fields header, two-space-indented rows, one-way emission.
 A comma, quote, backslash, newline, CR, tab, edge whitespace, or
@@ -47,7 +47,7 @@ def _map_text(value: Mapping[object, object]) -> str:
 def render_field(value: object) -> str:
     """Render one cell to its TOON text, quoting and escaping when required.
 
-    A map becomes sorted ``key=value`` pairs; values with spaces are quoted.
+    A map becomes sorted ``key=value`` pairs; a value with spaces gets quotes.
     """
     if value is None:
         return "-"

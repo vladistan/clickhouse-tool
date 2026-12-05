@@ -25,6 +25,9 @@ from clickhouse_tool.query.builder import (
 )
 from clickhouse_tool.query.intents import FlowQuery, LogsIntent
 
+# Default capacity in rows of an adaptive replay's buffer, and the smallest one accepted.
+DEFAULT_BUFFER_ROWS = 100_000
+MIN_BUFFER_ROWS = 100
 # Seconds between checks for rows that arrived after their playback time.
 LATE_CHECK_S = 60.0
 
@@ -185,16 +188,22 @@ class LogsReplay(Replay):
         return build_logs_late_count(self._intent, self._table, window_start)
 
 
-def check_skip_note_every(seconds: float) -> None:
-    """Accept 0 (no inline notes) or 1 second and more."""
-    if seconds != 0 and seconds < 1:
-        raise ConfigError("--skip-note-every must be 0 or 1 or more seconds")
+def check_fetch_slice(seconds: int | None) -> None:
+    """Accept no value or 1 second and more."""
+    if seconds is not None and seconds < 1:
+        raise ConfigError("--fetch-slice must be 1 or more seconds")
 
 
-def check_buffer(seconds: float) -> None:
-    """Accept a look-ahead of 5 seconds or more."""
-    if seconds < 5:
+def check_buffer(seconds: float | None) -> None:
+    """Accept no value or a look-ahead of 5 seconds or more."""
+    if seconds is not None and seconds < 5:
         raise ConfigError("--buffer must be 5 or more seconds")
+
+
+def check_buffer_rows(rows: int | None) -> None:
+    """Accept no value or ``MIN_BUFFER_ROWS`` rows and more."""
+    if rows is not None and rows < MIN_BUFFER_ROWS:
+        raise ConfigError(f"--buffer-rows must be {MIN_BUFFER_ROWS} or more rows")
 
 
 def check_reconnect_cap(seconds: float) -> None:
@@ -204,6 +213,6 @@ def check_reconnect_cap(seconds: float) -> None:
 
 
 def check_max_lag(seconds: float | None) -> None:
-    """Accept no value, 0 (never jump) or 5 seconds and more."""
+    """Accept no value, 0 (off) or 5 seconds and more."""
     if seconds is not None and seconds != 0 and seconds < 5:
         raise ConfigError("--max-lag must be 0 or 5 or more seconds")

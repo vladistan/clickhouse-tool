@@ -37,7 +37,13 @@ class Predicate(NamedTuple):
 
 
 def host_predicate(value: str, pname: str = "host", column: str = "HostName") -> Predicate:
-    return Predicate(sql=f"{column} = %({pname})s", params={pname: value})
+    """Match a dotted name exactly; a short name also matches it under any domain."""
+    sql = f"{column} = %({pname})s"
+    if "." not in value:
+        first_label = f"splitByChar('.', {column})[1] = %({pname})s"
+        # startsWith lets the index on the column narrow the read.
+        sql = f"startsWith({column}, %({pname})s) AND {first_label}"
+    return Predicate(sql=sql, params={pname: value})
 
 
 def _match_predicate(column: str, value: str, pname: str) -> Predicate:

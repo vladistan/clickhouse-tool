@@ -17,7 +17,7 @@ from clickhouse_tool.core.client.base import ChClient
 
 
 @dataclass(frozen=True)
-class PilotConnection:
+class LiveConnection:
     host: str
     native_port: int
     http_port: int
@@ -27,13 +27,13 @@ class PilotConnection:
     secure: bool = False
 
 
-def _pilot_connection() -> PilotConnection | None:
+def _live_connection() -> LiveConnection | None:
     host = os.environ.get("CLICKHOUSE_TOOL_TEST_HOST")
     user = os.environ.get("CLICKHOUSE_TOOL_TEST_USER")
     password = os.environ.get("CLICKHOUSE_TOOL_TEST_PASSWORD")
     if not host or not user or password is None:
         return None
-    return PilotConnection(
+    return LiveConnection(
         host=host,
         native_port=int(os.environ.get("CLICKHOUSE_TOOL_TEST_NATIVE_PORT", "9000")),
         http_port=int(os.environ.get("CLICKHOUSE_TOOL_TEST_HTTP_PORT", "8123")),
@@ -44,53 +44,53 @@ def _pilot_connection() -> PilotConnection | None:
 
 
 @pytest.fixture
-def pilot() -> PilotConnection:
-    connection = _pilot_connection()
+def live() -> LiveConnection:
+    connection = _live_connection()
     if connection is None:
         pytest.skip(
-            "pilot connection not configured -- set CLICKHOUSE_TOOL_TEST_HOST/"
+            "live connection not configured -- set CLICKHOUSE_TOOL_TEST_HOST/"
             "USER/PASSWORD to run the live integration suite"
         )
     return connection
 
 
 @pytest.fixture
-def native_client(pilot: PilotConnection) -> Iterator[ChClient]:
+def native_client(live: LiveConnection) -> Iterator[ChClient]:
     from clickhouse_tool.core.client.native import NativeChClient
     from clickhouse_tool.core.errors import ClickhouseToolError
 
     client = NativeChClient(
-        host=pilot.host,
-        port=pilot.native_port,
-        database=pilot.database,
-        user=pilot.user,
-        password=pilot.password,
-        secure=pilot.secure,
+        host=live.host,
+        port=live.native_port,
+        database=live.database,
+        user=live.user,
+        password=live.password,
+        secure=live.secure,
     )
     try:
         client.ping()
     except ClickhouseToolError as exc:
-        pytest.skip(f"pilot unreachable over native transport: {exc}")
+        pytest.skip(f"server unreachable over native transport: {exc}")
     yield client
     client.close()
 
 
 @pytest.fixture
-def http_client(pilot: PilotConnection) -> Iterator[ChClient]:
+def http_client(live: LiveConnection) -> Iterator[ChClient]:
     from clickhouse_tool.core.client.http import HttpChClient
     from clickhouse_tool.core.errors import ClickhouseToolError
 
     client = HttpChClient(
-        host=pilot.host,
-        port=pilot.http_port,
-        database=pilot.database,
-        user=pilot.user,
-        password=pilot.password,
-        secure=pilot.secure,
+        host=live.host,
+        port=live.http_port,
+        database=live.database,
+        user=live.user,
+        password=live.password,
+        secure=live.secure,
     )
     try:
         client.ping()
     except ClickhouseToolError as exc:
-        pytest.skip(f"pilot unreachable over HTTP transport: {exc}")
+        pytest.skip(f"server unreachable over HTTP transport: {exc}")
     yield client
     client.close()

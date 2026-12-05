@@ -29,7 +29,7 @@ class _Stop(Exception):
 
 
 class _PagedClient:
-    """Answers each poll the way the SQL would: rows past the cursor, ordered, one page."""
+    """Answers each poll as the SQL does: rows past the cursor, ordered, one page."""
 
     def __init__(self, page: int) -> None:
         self.page = page

@@ -3,6 +3,7 @@
 # The ids below are made up. Put your own in ~/.config/clickhouse-tool/tables/account_names.toml
 # (or in the directory named by CLICKHOUSE_TOOL_TABLES_DIR); its keys add to or replace the ones here.
 # The json/ndjson/toon output keeps the ids.
+
 [accounts]
 "111122223333" = "apps"
 "444455556666" = "data"

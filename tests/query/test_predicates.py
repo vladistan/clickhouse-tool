@@ -19,11 +19,18 @@ from clickhouse_tool.query.predicates import (
 pytestmark = pytest.mark.unit
 
 
-def test_host_predicate_produces_bound_equality() -> None:
-    predicate = host_predicate("firewall7")
-    assert "HostName =" in predicate.sql
-    assert "firewall7" not in predicate.sql
-    assert "firewall7" in predicate.params.values()
+def test_host_predicate_matches_a_short_name_under_any_domain() -> None:
+    predicate = host_predicate("web1")
+    assert predicate.sql == (
+        "startsWith(HostName, %(host)s) AND splitByChar('.', HostName)[1] = %(host)s"
+    )
+    assert predicate.params == {"host": "web1"}
+
+
+def test_host_predicate_matches_a_dotted_name_exactly() -> None:
+    predicate = host_predicate("web1.example.org")
+    assert predicate.sql == "HostName = %(host)s"
+    assert predicate.params == {"host": "web1.example.org"}
 
 
 def test_service_predicate_produces_bound_equality() -> None:
