@@ -1,7 +1,7 @@
 """Shared result and statement vocabulary used by every module.
 
 The query builder, backend clients, and every formatter speak only
-these four types. No module may import a driver, a formatter, or CLI.
+these types. No module may import a driver, a formatter, or CLI.
 """
 
 from __future__ import annotations
@@ -46,6 +46,19 @@ class SqlStatement:
     params: dict[str, Any] = field(default_factory=dict)
     meta: dict[str, Any] = field(default_factory=dict, compare=False)
     settings: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class TimeSlice:
+    """One piece of a longer window, in epoch seconds, and the most rows to read from it.
+
+    ``newest`` marks the piece that includes its ``end`` second.
+    """
+
+    start: int
+    end: int
+    newest: bool
+    limit: int
 
 
 @dataclass(frozen=True, slots=True)

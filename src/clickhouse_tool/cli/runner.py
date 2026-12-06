@@ -17,11 +17,11 @@ from datetime import UTC, datetime
 
 from clickhouse_tool.core import tracing
 from clickhouse_tool.core.client.base import ChClient
-from clickhouse_tool.core.errors import UnsupportedFilterError
-from clickhouse_tool.core.models import ColumnMeta, RowSet, SqlStatement
+from clickhouse_tool.core.errors import ClickhouseToolError, QueryTimeout, UnsupportedFilterError
+from clickhouse_tool.core.models import ColumnMeta, RowSet, SqlStatement, TimeSlice
 from clickhouse_tool.formatters import Formatter
 from clickhouse_tool.formatters.base import PendingLines
-from clickhouse_tool.formatters.cells import DIM_OFF, DIM_ON
+from clickhouse_tool.formatters.cells import DIM_OFF, DIM_ON, dim
 from clickhouse_tool.formatters.json import JsonFormatter
 from clickhouse_tool.formatters.toon import ToonFormatter
 from clickhouse_tool.query.builder import (
@@ -72,12 +72,168 @@ def run_statement(
             rows = client.execute(statement)
             if row_transform is not None:
                 rows = row_transform(rows)
-            for line in formatter.format(rows):
-                print(line)
-            _flush_pending(formatter)
-            if not rows.rows and not isinstance(formatter, JsonFormatter | ToonFormatter):
-                sys.stdout.flush()
-                print("no rows", file=sys.stderr)
+            _print_result(formatter, rows)
+    finally:
+        client.close()
+
+
+def _print_result(formatter: Formatter, rows: RowSet) -> None:
+    """Print one buffered result; an empty table also gets ``no rows`` on stderr."""
+    for line in formatter.format(rows):
+        print(line)
+    _flush_pending(formatter)
+    if not rows.rows and not isinstance(formatter, JsonFormatter | ToonFormatter):
+        sys.stdout.flush()
+        print("no rows", file=sys.stderr)
+
+
+# The newest slice of a sliced search; a window no longer than this needs one query.
+FIRST_SLICE_S = 3600
+# Slices start on multiples of this, and none is asked to be shorter.
+MIN_SLICE_S = 300
+# A slice aims to run this long at most, and under a quarter of the query timeout.
+SLICE_TARGET_S = 15.0
+# The most a slice widens over the one before it.
+SLICE_GROWTH = 4.0
+# A search running this long reports its progress on a terminal.
+PROGRESS_AFTER_S = 3.0
+
+
+class _NewestFirst:
+    """Reads a window one slice at a time, newest first, until ``limit`` rows are in.
+
+    A slice widens or narrows toward ``target`` seconds. One that hits the server time limit is halved.
+    """
+
+    def __init__(
+        self,
+        client: ChClient,
+        build: Callable[[TimeSlice], SqlStatement],
+        formatter: Formatter,
+        limit: int,
+        target: float,
+        clock: Callable[[], float],
+    ) -> None:
+        self._client = client
+        self._build = build
+        self._formatter = formatter
+        self._limit = limit
+        self._target = target
+        self._clock = clock
+        self._columns: tuple[ColumnMeta, ...] = ()
+        self.rows: list[tuple[object, ...]] = []
+        # Every row from this epoch second to now is in ``rows``.
+        self.searched_to: int | None = None
+
+    def result(self) -> RowSet:
+        return RowSet(columns=self._columns, rows=tuple(self.rows), row_count=len(self.rows))
+
+    def run(self, now: int, oldest: int) -> None:
+        began = self._clock()
+        end, span = now, FIRST_SLICE_S
+        ceiling: int | None = None
+        while True:
+            start = _slice_start(end, span, oldest)
+            piece = TimeSlice(start, end, end == now, self._limit - len(self.rows))
+            asked = self._clock()
+            try:
+                found = self._client.execute(self._build(piece))
+            except QueryTimeout:
+                span = max((end - start) // 2, MIN_SLICE_S)
+                if _slice_start(end, span, oldest) == start:
+                    raise
+                ceiling = span
+                _note_progress("query hit the time limit, retrying with a shorter slice")
+                continue
+            took = self._clock() - asked
+            self._take(found, start)
+            if len(self.rows) >= self._limit or start <= oldest:
+                return
+            if took < self._target / SLICE_GROWTH:
+                ceiling = None
+            span = _next_span(end - start, took, self._target)
+            if ceiling is not None:
+                span = min(span, ceiling)
+            end = start
+            if self._clock() - began >= PROGRESS_AFTER_S:
+                _note_progress(
+                    f"searched back to {_utc_text(start)}: {len(self.rows)} of {self._limit} rows, "
+                    "Ctrl-C stops and keeps them"
+                )
+
+    def _take(self, found: RowSet, start: int) -> None:
+        self._columns = found.columns
+        self.rows.extend(found.rows)
+        self.searched_to = start
+        if self._formatter.streaming and found.rows:
+            _emit_batch(self._formatter.format(found))
+
+
+def _slice_start(end: int, span: int, oldest: int) -> int:
+    """The start of a slice of at least ``span`` seconds before ``end``, within the window."""
+    return max((end - span) // MIN_SLICE_S * MIN_SLICE_S, oldest)
+
+
+def _next_span(span: int, took: float, target: float) -> int:
+    """Scale ``span`` toward a query of ``target`` seconds, by 1/4 to 4 times."""
+    factor = min(max(target / max(took, 0.001), 1 / SLICE_GROWTH), SLICE_GROWTH)
+    return max(int(span * factor), MIN_SLICE_S)
+
+
+def _utc_text(epoch: int) -> str:
+    return f"{datetime.fromtimestamp(epoch, UTC):%Y-%m-%d %H:%M:%S} UTC"
+
+
+def _note_progress(text: str) -> None:
+    """Print a dim status line on stderr, for a terminal only."""
+    if sys.stderr.isatty():
+        styled = not os.environ.get("NO_COLOR")
+        print(dim(text, styled), file=sys.stderr, flush=True)
+
+
+def _keep_partial(search: _NewestFirst, formatter: Formatter) -> None:
+    """Print the rows of an unfinished search and say on stderr how far back it is complete."""
+    if search.rows and not formatter.streaming:
+        _print_result(formatter, search.result())
+    sys.stdout.flush()
+    reached = "no slice finished"
+    if search.searched_to is not None:
+        reached = f"{len(search.rows)} rows, complete back to {_utc_text(search.searched_to)}"
+    print(f"incomplete result: {reached}", file=sys.stderr, flush=True)
+
+
+def run_newest_first(
+    client: ChClient,
+    *,
+    bounds: SqlStatement,
+    build: Callable[[TimeSlice], SqlStatement],
+    formatter: Formatter,
+    limit: int,
+    query_timeout: float,
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """Render the newest ``limit`` rows of a long window, read in slices, one query at a time.
+
+    ``bounds`` returns the window's end and start. Ctrl-C or an error keeps the rows found.
+    """
+    target = SLICE_TARGET_S
+    if query_timeout > 0:
+        target = min(target, query_timeout / SLICE_GROWTH)
+    search = _NewestFirst(client, build, formatter, limit, target, clock)
+    try:
+        now, oldest = (int(str(value)) for value in client.execute(bounds).rows[0])
+        search.run(now, oldest)
+    except KeyboardInterrupt:
+        _announce_interrupt()
+        _keep_partial(search, formatter)
+        raise
+    except ClickhouseToolError:
+        if search.searched_to is not None:
+            _keep_partial(search, formatter)
+        raise
+    else:
+        if not formatter.streaming:
+            _print_result(formatter, search.result())
     finally:
         client.close()
 

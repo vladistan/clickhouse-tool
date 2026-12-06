@@ -475,11 +475,28 @@ clickhouse-tool metrics rate system.disk.operation_time --per system.disk.operat
 ## CloudTrail
 
 `cloudtrail` lists AWS CloudTrail events stored as logs (`log.source` = `cloudtrail` or `aws.cloudtrail`),
-newest first: time (UTC), event (`service:method`), principal (last ARN segment), resources,
-region, source address and error code. Filters: `--instance ID` (in `aws.resources` or the
-request parameters), `--principal TEXT` (in `aws.principal.arn`), `--method NAME` (`%` makes it
-a pattern), `--source SERVICE`, `--errors` (`aws.error.code` set), `-n` (default 100),
-`-t/--since` (default 24h).
+newest first: time (UTC), event (`service:method`), principal, resources, region, source
+address and error code. The principal is the last ARN segment, else the invoking service, else
+`user.name` (web identity and SAML users). Filters: `--instance ID` (in `aws.resources`,
+`aws.request.parameters`, `aws.response.elements` or `aws.principal.arn`), `--principal TEXT`
+(in `aws.principal.arn` or `user.name`), `--method NAME` (`%` makes it a pattern),
+`--source SERVICE`, `--errors` (`aws.error.code` set), `-n` (default 100), `-t/--since`
+(default 24h).
+
+A window of 1h or less is one query. A longer window is read in time slices, newest first, one
+query at a time, until `-n` events are found or the window ends. The output is that of one
+query over the window. The first slice is 1h. Later slices widen or narrow so each query runs
+for up to 15 s (less with a `query_timeout` under 60 s). A slice that reaches the server's time
+limit is halved and retried; the command fails only when a slice of about 5 minutes still does.
+
+A filter with few matches on a large table can take many slices. After 3 s a terminal shows on
+stderr how far back the search is. Ctrl-C stops it, prints the events found (`ndjson` prints
+them as each slice ends) and exits 130. Stderr then says
+`incomplete result: N rows, complete back to <time> UTC`. A server or connection error after
+the first slice keeps the events found the same way and exits with the error's code.
+
+On a table sorted by `toStartOfFiveMinutes(Timestamp)` first, the server also reads each query
+newest first and can stop at the limit.
 
 ```
 clickhouse-tool cloudtrail --method 'Describe%' --since 6h -n 5 --profile stack

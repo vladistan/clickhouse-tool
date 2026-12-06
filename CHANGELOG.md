@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.1 - 2026-12-06
+
+### Changed
+
+- `cloudtrail` reads a window over 1h in time slices, newest first, one query at a time, until `-n` events are found. Slices start at 1h, adapt to the query time, and halve when one reaches the server's time limit. Long windows that failed at the time limit can now finish. Ctrl-C or an error after the first slice prints the events found and says how far back they are complete.
+
+### Fixed
+
+- `cloudtrail` orders by the five-minute bucket, then by time. On a table sorted by `toStartOfFiveMinutes(Timestamp)` the server reads newest first and can stop before it reads the whole window. Output order is unchanged.
+- `cloudtrail` shows `user.name` as the principal when a row has no principal ARN and no invoking service, as for web identity and SAML users. `--principal` also searches `user.name`.
+- `cloudtrail --instance` also searches `aws.response.elements` and `aws.principal.arn`, so it finds launch events and calls the instance makes itself.
+
 ## 0.4.0 - 2026-12-04
 
 ### Added

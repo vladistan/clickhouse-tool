@@ -1121,7 +1121,11 @@ def run_replay(
     query_timeout: float | None = QUERY_TIMEOUT_S,
     reconnect_cap: float | None = None,
 ) -> None:
-    """Fetch the replay on a daemon thread and play it here until interrupted."""
+    """Fetch on a daemon thread and play here until interrupted.
+
+    ``source`` builds queries, ``clock`` sets the delayed start, ``slowdown`` the pace.
+    The fetcher retries a query over ``query_timeout`` s. An outage of ``reconnect_cap`` s raises.
+    """
     buffer = Buffer(purge=slowdown.adaptive, tz=tz, capacity=buffer_rows)
     lag = max_lag or 0.0
     fetcher = Fetcher(
