@@ -1030,12 +1030,14 @@ def test_static_column_names_win_over_result_metadata(capsys: pytest.CaptureFixt
     assert capsys.readouterr().out.strip() == '{"shown": 1}'
 
 
-@pytest.mark.parametrize(("name", "note"), [("table", "no rows\n"), ("json", ""), ("toon", "")])
-def test_empty_result_note_goes_to_stderr_for_table_output_only(
-    name: str, note: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    client = FakeChClient({"SELECT 1": make_rowset(["m"], [])})
+@pytest.mark.parametrize("name", ["table", "json", "toon"])
+def test_empty_result_note_goes_to_stderr(name: str, capsys: pytest.CaptureFixture[str]) -> None:
+    empty = make_rowset(["m"], [])
+    expected = "\n".join(get_formatter(name).format(empty))
+    client = FakeChClient({"SELECT 1": empty})
 
     run_statement(client, SqlStatement("SELECT 1"), get_formatter(name))
 
-    assert capsys.readouterr().err == note
+    out, err = capsys.readouterr()
+    assert err == "no rows\n"
+    assert out == (expected + "\n" if expected else "")

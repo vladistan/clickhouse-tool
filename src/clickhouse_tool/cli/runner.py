@@ -22,8 +22,6 @@ from clickhouse_tool.core.models import ColumnMeta, RowSet, SqlStatement, TimeSl
 from clickhouse_tool.formatters import Formatter
 from clickhouse_tool.formatters.base import PendingLines
 from clickhouse_tool.formatters.cells import DIM_OFF, DIM_ON, dim
-from clickhouse_tool.formatters.json import JsonFormatter
-from clickhouse_tool.formatters.toon import ToonFormatter
 from clickhouse_tool.query.builder import (
     CURSOR_COLUMN,
     FOLLOW_BATCH_LIMIT,
@@ -78,11 +76,11 @@ def run_statement(
 
 
 def _print_result(formatter: Formatter, rows: RowSet) -> None:
-    """Print one buffered result; an empty table also gets ``no rows`` on stderr."""
+    """Print one buffered result; an empty result also gets ``no rows`` on stderr."""
     for line in formatter.format(rows):
         print(line)
     _flush_pending(formatter)
-    if not rows.rows and not isinstance(formatter, JsonFormatter | ToonFormatter):
+    if not rows.rows:
         sys.stdout.flush()
         print("no rows", file=sys.stderr)
 

@@ -43,7 +43,14 @@ def _stdin_has_data() -> bool:
     return bool(ready)
 
 
+def _reject_mistyped_option(sql_argument: str | None) -> None:
+    """Fail on a lone ``-x`` or ``--x`` word: the parser passes unknown options through as SQL."""
+    if sql_argument and sql_argument.startswith("-") and not any(c.isspace() for c in sql_argument):
+        raise ConfigError(f"no such option: {sql_argument}")
+
+
 def _resolve_sql(sql_argument: str | None) -> str:
+    _reject_mistyped_option(sql_argument)
     piped = sys.stdin.read() if _stdin_has_data() else ""
     if sql_argument is not None and piped.strip():
         raise ConfigError("SQL given both as an argument and on stdin; supply exactly one")

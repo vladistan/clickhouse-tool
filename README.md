@@ -52,7 +52,8 @@ Display: `--format/-f` (`table`, `json`, `ndjson`, `toon`), `--utc`,
 `--include-future`, `--wrap`, `--no-glyphs`, `--full-timestamps`.
 
 `query "SQL"` runs raw SQL (or reads it from stdin). `--param name=value`
-binds a named parameter, repeatable. `--utc` renders `DateTime` values in
+binds a named parameter, repeatable, to `{name:Type}` (for example
+`{tbl:Identifier}`, `{days:UInt32}`) or `%(name)s` in the SQL. `--utc` renders `DateTime` values in
 UTC. In `json` and `ndjson` output a repeated column name keeps its first
 spelling and the later ones become `name_2`, `name_3` (`SELECT a, a` gives
 `a` and `a_2`).

@@ -250,9 +250,13 @@ def test_a_streaming_format_prints_each_slice_once(capsys: pytest.CaptureFixture
     assert [json.loads(line)["time"] for line in lines] == [_NOW - 10, _NOW - 2 * 3600]
 
 
-def test_an_empty_window_says_no_rows(capsys: pytest.CaptureFixture[str]) -> None:
-    _search(_Table([]), output="table")
-    assert "no rows" in capsys.readouterr().err
+@pytest.mark.parametrize("output", ["table", "json", "toon"])
+def test_an_empty_window_says_no_rows(output: str, capsys: pytest.CaptureFixture[str]) -> None:
+    _search(_Table([]), output=output)
+    out, err = capsys.readouterr()
+    assert err == "no rows\n"
+    if output == "json":
+        assert json.loads(out) == []
 
 
 def test_progress_goes_to_a_terminal_once_the_search_is_slow(

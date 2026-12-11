@@ -250,3 +250,57 @@ def test_stream_exposes_column_names_from_the_header(fake_client: FakeDriverClie
     assert client.stream_columns is None
     list(client.stream(SqlStatement(sql="SELECT id FROM t")))
     assert client.stream_columns == ("id",)
+
+
+class _RecordingDriverClient(FakeDriverClient):
+    """Fake that keeps the per-call settings the tool passes to the driver."""
+
+    def __init__(self, **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self.call_settings: object = None
+        self.call_params: object = None
+
+    def execute(
+        self,
+        sql: str,
+        params: object = None,
+        with_column_types: bool = False,
+        settings: object = None,
+        query_id: str | None = None,
+    ) -> Any:
+        self.call_settings = settings
+        self.call_params = params
+        return super().execute(sql, params, with_column_types, settings, query_id)
+
+
+def _recording(fake_client: FakeDriverClient) -> tuple[Any, _RecordingDriverClient]:
+    recording = _RecordingDriverClient()
+    client = _client(fake_client)
+    client._client = recording
+    return client, recording
+
+
+def test_typed_placeholders_send_parameters_to_the_server(fake_client: FakeDriverClient) -> None:
+    client, driver = _recording(fake_client)
+    sql = "SELECT {days:UInt32} FROM {tbl:Identifier} WHERE x LIKE '%a%'"
+    client.execute(
+        SqlStatement(sql, {"tbl": "t", "days": "7"}, settings={"session_timezone": "UTC"})
+    )
+    assert driver.executed == [sql]
+    assert driver.call_params == {"tbl": "t", "days": "7"}
+    assert driver.call_settings == {"session_timezone": "UTC", "server_side_params": True}
+
+
+def test_percent_placeholders_stay_client_side(fake_client: FakeDriverClient) -> None:
+    client, driver = _recording(fake_client)
+    client.execute(SqlStatement("SELECT %(x)s LIKE '%a'", {"x": "5"}))
+    assert driver.executed == ["SELECT %(x)s LIKE '%%a'"]
+    assert driver.call_settings is None
+
+
+def test_typed_placeholder_for_an_unbound_name_stays_client_side(
+    fake_client: FakeDriverClient,
+) -> None:
+    client, driver = _recording(fake_client)
+    client.execute(SqlStatement("SELECT {other:UInt8}", {"x": "5"}))
+    assert driver.call_settings is None

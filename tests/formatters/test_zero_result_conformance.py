@@ -1,4 +1,4 @@
-"""Step 4.6: a zero-column, zero-row RowSet must not raise in any formatter,
+"""A zero-column, zero-row RowSet must not raise in any formatter,
 and each formatter's empty-result shape matches its own contract."""
 
 import json

@@ -44,6 +44,25 @@ def _escape_literal_percent_signs(sql: str, params: dict[str, Any]) -> str:
     return "".join(parts)
 
 
+def _binds_server_side(sql: str, params: dict[str, Any]) -> bool:
+    """True when ``sql`` holds a ``{name:Type}`` placeholder for one of ``params``."""
+    return any(re.search(r"\{" + re.escape(name) + r":[^}]+\}", sql) for name in params)
+
+
+def _prepare(statement: SqlStatement) -> tuple[str, dict[str, Any] | None]:
+    """Return the SQL text and per-call settings for the driver.
+
+    A ``{name:Type}`` placeholder sends the parameters to the server. Any
+    other statement uses the driver's own substitution, so the code doubles stray ``%``.
+    """
+    settings = dict(statement.settings)
+    if _binds_server_side(statement.sql, statement.params):
+        settings["server_side_params"] = True
+        return statement.sql, settings
+    sql = _escape_literal_percent_signs(statement.sql, statement.params)
+    return sql, settings or None
+
+
 def build_query_settings(query_timeout: float | None) -> dict[str, Any]:
     """Assemble the settings applied to every native execution.
 
@@ -108,14 +127,14 @@ class NativeChClient:
             raise translate_native_error(exc) from exc
 
     def execute(self, statement: SqlStatement) -> RowSet:
-        sql = _escape_literal_percent_signs(statement.sql, statement.params)
+        sql, settings = _prepare(statement)
         self.last_query_id = str(uuid.uuid4())
         try:
             rows, columns = self._client.execute(
                 sql,
                 statement.params,
                 with_column_types=True,
-                settings=statement.settings or None,
+                settings=settings,
                 query_id=self.last_query_id,
             )
         except Exception as exc:
@@ -125,9 +144,9 @@ class NativeChClient:
         return RowSet(columns=col_meta, rows=row_tuples, row_count=len(row_tuples))
 
     def stream(self, statement: SqlStatement) -> Iterator[tuple[Any, ...]]:
-        sql = _escape_literal_percent_signs(statement.sql, statement.params)
+        sql, settings = _prepare(statement)
         iterator = self._client.execute_iter(
-            sql, statement.params, with_column_types=True, settings=statement.settings or None
+            sql, statement.params, with_column_types=True, settings=settings
         )
         try:
             try:

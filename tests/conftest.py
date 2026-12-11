@@ -1,5 +1,5 @@
-"""Shared fixtures. Frozen for the duration of Wave 1 -- a Wave 1 track adds
-its own fixtures to its own subtree's conftest.py, never here."""
+"""Fixtures shared by every test. Fixtures for one test subtree belong in that
+subtree's own conftest.py."""
 
 from __future__ import annotations
 

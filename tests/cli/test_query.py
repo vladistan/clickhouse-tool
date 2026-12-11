@@ -159,3 +159,57 @@ def test_query_sets_session_timezone(
     statement = captured["statement"]
     assert isinstance(statement, SqlStatement)
     assert statement.settings == {"session_timezone": expected_zone}
+
+
+def _capture_statement(monkeypatch: pytest.MonkeyPatch) -> dict[str, SqlStatement]:
+    import clickhouse_tool.cli.commands.query as query_module
+
+    captured: dict[str, SqlStatement] = {}
+    monkeypatch.setattr(wiring, "load_profile", lambda _p, **_k: ResolvedProfile())
+    monkeypatch.setattr(wiring, "open_client", lambda _p, **_k: object())
+    monkeypatch.setattr(
+        query_module,
+        "run_statement",
+        lambda _c, statement, _f, **_k: captured.update(statement=statement),
+    )
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    return captured
+
+
+@pytest.mark.parametrize(
+    "sql", ["-- note\nSELECT 1", "-- note", "--note\nSELECT 1", "-- --param x=1\nSELECT 1"]
+)
+def test_sql_starting_with_a_comment_is_taken_as_the_argument(
+    monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    captured = _capture_statement(monkeypatch)
+    result = runner.invoke(app, ["query", sql, "--param", "x=5"])
+    assert result.exit_code == 0, result.output
+    assert captured["statement"].sql == sql
+    assert captured["statement"].params == {"x": "5"}
+
+
+def test_double_dash_separator_still_passes_sql_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _capture_statement(monkeypatch)
+    result = runner.invoke(app, ["query", "--", "-- note\nSELECT 1"])
+    assert result.exit_code == 0, result.output
+    assert captured["statement"].sql == "-- note\nSELECT 1"
+
+
+def test_mistyped_option_is_rejected_instead_of_run_as_sql(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _capture_statement(monkeypatch)
+    result = runner.invoke(app, ["query", "--parm"])
+    assert result.exit_code != 0
+    assert "statement" not in captured
+    assert "no such option: --parm" in str(result.exception)
+    assert runner.invoke(app, ["query", "--parm", "x=1"]).exit_code != 0
+    assert "statement" not in captured
+
+
+def test_piped_sql_with_leading_comment_is_read_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    monkeypatch.setattr("sys.stdin", io.StringIO("-- note\nSELECT 2"))
+    assert _resolve_sql(None) == "-- note\nSELECT 2"

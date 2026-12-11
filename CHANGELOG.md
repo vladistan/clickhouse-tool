@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.2 - 2026-12-10
+
+### Changed
+
+- `--output json` and `--output toon` with no result rows also print `no rows` to stderr. Stdout is unchanged. `ndjson`, follow and replay modes still print no note.
+
+### Fixed
+
+- `query --param` binds `{name:Type}` placeholders, including `Identifier`, on the native transport. Before, the server answered `Substitution ... is not set`. `%(name)s` placeholders work as before.
+- `query` accepts SQL whose text starts with `--`, such as a leading comment. A lone mistyped option word such as `--parm` still fails with `no such option`.
+
 ## 0.4.1 - 2026-12-06
 
 ### Changed
